@@ -32,9 +32,10 @@ async function playGame(
   order: "first" | "second",
   policy: (o: Opt[]) => Opt,
   label: string,
-  playerDeck: "c1" | "c2" = "c1",
+  playerDeck: string = "c1",
+  cpuDeck: string = "c2",
 ) {
-  const start = await api.start_game({ driver, order, playerDeck });
+  const start = await api.start_game({ driver, order, playerDeck, cpuDeck });
   let view = start.view;
   let decisions = 0;
   while (!view.over) {
@@ -57,24 +58,26 @@ async function run(
   order: "first" | "second",
   name: string,
   policy: (o: Opt[]) => Opt,
-  playerDeck: "c1" | "c2",
+  playerDeck: string,
+  cpuDeck: string,
 ) {
-  const label = `${driver}/${playerDeck}/${order}/${name}`;
+  const label = `${driver}/${playerDeck}v${cpuDeck}/${order}/${name}`;
   try {
-    await playGame(driver, order, policy, label, playerDeck);
+    await playGame(driver, order, policy, label, playerDeck, cpuDeck);
   } catch (e) {
     failures++;
     console.error(`${label}: FAILED —`, e instanceof Error ? e.message : e);
   }
 }
-// Deck-choice matrix: the player picks C-1 or C-2 (mirror); the CPU is
-// always C-2. Both drivers get a greedy game on each deck, plus the
-// original order/policy spread on C-1 and a mirror game going second.
-for (const driver of ["alpha", "beta"] as const) {
-  await run(driver, "first", "greedy", pickGreedy, "c1");
-  await run(driver, "first", "greedy", pickGreedy, "c2");
-  await run(driver, "second", "random", pickRandom, "c1");
+// Deck-choice matrix: BOTH seats pick from the deck list, so all four
+// combinations (C-1×C-1, C-1×C-2, C-2×C-1, C-2×C-2) must complete at
+// least one full legal game. Greedy covers the four; random/second adds
+// spread on two of them, and beta gets the cross pairings too.
+for (const [p, c] of [["c1", "c1"], ["c1", "c2"], ["c2", "c1"], ["c2", "c2"]] as const) {
+  await run("alpha", "first", "greedy", pickGreedy, p, c);
 }
-await run("beta", "second", "random", pickRandom, "c2");
+await run("beta", "first", "greedy", pickGreedy, "c2", "c1");
+await run("beta", "second", "random", pickRandom, "c1", "c2");
+await run("alpha", "second", "random", pickRandom, "c2", "c2");
 console.log(failures ? `FAILURES: ${failures}` : "all client-path games completed legally");
 process.exit(failures ? 1 : 0);

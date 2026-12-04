@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, type ApiResponse } from "./api";
+import { api, DECK_LIST, type ApiResponse } from "./api";
 import { CARD_IMAGE_URLS } from "./cardImages";
 
 // ---- types (from the server action contracts) ----
@@ -534,7 +534,8 @@ type Selection =
 
 export function App() {
   const [screen, setScreen] = useState<"start" | "battle">("start");
-  const [deck, setDeck] = useState<"c1" | "c2">("c1");
+  const [deck, setDeck] = useState<string>("c1");
+  const [cpuDeck, setCpuDeck] = useState<string>("c2");
   const [driver, setDriver] = useState<"alpha" | "beta">("beta");
   const [order, setOrder] = useState<"first" | "second">("first");
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -619,7 +620,8 @@ export function App() {
     mutationFn: async (args: {
       driver: "alpha" | "beta";
       order: "first" | "second";
-      playerDeck: "c1" | "c2";
+      playerDeck: string;
+      cpuDeck: string;
     }) => await api.start_game(args),
     onSuccess: (payload: StartPayload) => {
       setMeta(payload.meta);
@@ -705,6 +707,8 @@ export function App() {
       <StartScreen
         deck={deck}
         setDeck={setDeck}
+        cpuDeck={cpuDeck}
+        setCpuDeck={setCpuDeck}
         driver={driver}
         setDriver={setDriver}
         order={order}
@@ -714,7 +718,7 @@ export function App() {
         errorText={screen === "start" ? errorText : null}
         onStart={() => {
           setErrorText(null);
-          startMutation.mutate({ driver, order, playerDeck: deck });
+          startMutation.mutate({ driver, order, playerDeck: deck, cpuDeck });
         }}
       />
     );
@@ -743,9 +747,15 @@ export function App() {
 
 // ---- start screen ----
 
+function deckLabelOf(id: string): string {
+  return DECK_LIST.find((d) => d.id === id)?.label ?? id;
+}
+
 function StartScreen({
   deck,
   setDeck,
+  cpuDeck,
+  setCpuDeck,
   driver,
   setDriver,
   order,
@@ -755,8 +765,10 @@ function StartScreen({
   errorText,
   onStart,
 }: {
-  deck: "c1" | "c2";
-  setDeck: (d: "c1" | "c2") => void;
+  deck: string;
+  setDeck: (d: string) => void;
+  cpuDeck: string;
+  setCpuDeck: (d: string) => void;
   driver: "alpha" | "beta";
   setDriver: (d: "alpha" | "beta") => void;
   order: "first" | "second";
@@ -801,7 +813,8 @@ function StartScreen({
       )}
     </button>
   );
-  const deckLabel = deck === "c2" ? "C-2 VIPパス型" : "C-1 コンプレッサー型";
+  const deckLabel = deckLabelOf(deck);
+  const cpuDeckLabel = deckLabelOf(cpuDeck);
   return (
     <div className="font-round h-dvh w-full overflow-y-auto"
       style={{ background: "linear-gradient(180deg,#8fd4ff 0%,#cdefff 55%,#eaf8ff 100%)" }}
@@ -820,9 +833,9 @@ function StartScreen({
         </div>
         <p className="mt-4 text-center text-[14px] font-bold text-[#2c5a86] leading-relaxed">
           あなた：{deckLabel}
-          {deck === "c2" ? "（ミラーマッチ）" : ""}
           <br />
-          CPU：C-2 VIPパス型に固定
+          CPU：{cpuDeckLabel}
+          {deck === cpuDeck ? "（ミラーマッチ）" : ""}
         </p>
         <p className="mt-1 text-center text-[12px] font-bold text-[#5b7a99]">
           本物のエクストラ対戦（60枚デッキ・サイド6枚）をポケポケ風の画面で
@@ -833,38 +846,25 @@ function StartScreen({
             自分のデッキ
           </div>
           <div className="flex gap-3">
-            {choiceCard(
-              deck === "c1",
-              () => setDeck("c1"),
-              "C-1 コンプレッサー型",
-              "トラッシュに龍をためて、ワザを借りて戦う組み立て型",
-            )}
-            {choiceCard(
-              deck === "c2",
-              () => setDeck("c2"),
-              "C-2 VIPパス型",
-              "VIPパスでベンチを一気にそろえる速攻型。CPUと同じデッキのミラーマッチになる",
+            {DECK_LIST.map((d) =>
+              choiceCard(deck === d.id, () => setDeck(d.id), d.label, d.note),
             )}
           </div>
         </div>
 
         <div className="mt-4 w-full">
           <div className="text-[13px] font-black text-[#173a5e] mb-2">
-            CPUのデッキ（C-2固定）
+            相手のデッキ
           </div>
-          <div
-            className="rounded-[20px] px-4 py-3 flex items-center justify-between"
-            style={{
-              background: "rgba(255,255,255,0.65)",
-              border: "2px dashed #bcd9f2",
-            }}
-          >
-            <span className="text-base font-black text-[#173a5e]">
-              C-2 VIPパス型
-            </span>
-            <span className="text-[12px] font-bold text-[#5b7a99]">
-              メイン機・固定
-            </span>
+          <div className="flex gap-3">
+            {DECK_LIST.map((d) =>
+              choiceCard(
+                cpuDeck === d.id,
+                () => setCpuDeck(d.id),
+                d.label,
+                d.note,
+              ),
+            )}
           </div>
         </div>
 
@@ -1183,8 +1183,8 @@ function BattleScreen({
 
   const selfHand = Array.isArray(obs.self.hand) ? obs.self.hand : [];
   const driverName = view.driver === "beta" ? "ベータ" : "アルファ";
-  const playerDeckLabel =
-    view.playerDeck === "c2" ? "C-2 VIPパス型" : "C-1 コンプレッサー型";
+  const playerDeckLabel = deckLabelOf(view.playerDeck);
+  const cpuDeckLabel = deckLabelOf(view.cpuDeck);
 
   return (
     <div
@@ -1206,7 +1206,7 @@ function BattleScreen({
                 CPU・{driverName}
               </span>
               <span className="text-[11px] font-bold text-[#2c5a86]">
-                C-2 VIPパス型
+                {cpuDeckLabel}
               </span>
             </div>
             <button
@@ -1653,8 +1653,8 @@ function BattleScreen({
                 {winReasonText(view.winReason)}
               </p>
               <p className="mt-1 text-[12px] font-bold text-[#5b7a99]">
-                あなた（{playerDeckLabel}） vs CPU・{driverName}（C-2
-                VIPパス型）・ {view.turn}ターン
+                あなた（{playerDeckLabel}） vs CPU・{driverName}（
+                {cpuDeckLabel}）・ {view.turn}ターン
               </p>
               <button
                 type="button"

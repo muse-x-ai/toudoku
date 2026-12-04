@@ -14,7 +14,15 @@ import {
   gameView,
   playMove,
   CARD_INFO,
+  DECK_LIST as SESSION_DECK_LIST,
 } from "../../playable/game-server.mjs";
+
+// Selectable decks for both seats, driven by the session layer's
+// DECK_LIST (single source). The start screen renders both pickers
+// from this list, so a deck added in game-server.mjs shows up here
+// with no UI changes.
+export const DECK_LIST: { id: string; label: string; note: string }[] =
+  SESSION_DECK_LIST.map((d) => ({ id: d.id, label: d.label, note: d.note }));
 
 // Def ids that have a Japanese card image bundled with the client
 // (src/assets/cards/<def>.jpg). Defs not listed here render as styled
@@ -67,12 +75,14 @@ export const api = {
   async start_game(args: {
     driver: "alpha" | "beta";
     order: "first" | "second";
-    playerDeck: "c1" | "c2";
+    playerDeck: string;
+    cpuDeck: string;
   }) {
     const payload = startGame({
       driver: args.driver,
       order: args.order,
       playerDeck: args.playerDeck,
+      cpuDeck: args.cpuDeck,
     });
     return { ...payload, meta: buildMeta() };
   },
