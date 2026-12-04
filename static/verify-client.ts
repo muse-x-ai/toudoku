@@ -79,5 +79,13 @@ for (const [p, c] of [["c1", "c1"], ["c1", "c2"], ["c2", "c1"], ["c2", "c2"]] as
 await run("beta", "first", "greedy", pickGreedy, "c2", "c1");
 await run("beta", "second", "random", pickRandom, "c1", "c2");
 await run("alpha", "second", "random", pickRandom, "c2", "c2");
+// Training-deck matrix (added 2026-12-05): the retired original deck
+// （訓練デッキ（コライドンex型）) must complete full legal games in the
+// player's seat vs C-1 and vs C-2, in the CPU's seat vs C-1, and in a
+// mirror — with both drivers across the set.
+await run("alpha", "first", "greedy", pickGreedy, "training", "c1");
+await run("alpha", "first", "greedy", pickGreedy, "training", "c2");
+await run("beta", "first", "greedy", pickGreedy, "c1", "training");
+await run("beta", "first", "greedy", pickGreedy, "training", "training");
 console.log(failures ? `FAILURES: ${failures}` : "all client-path games completed legally");
 process.exit(failures ? 1 : 0);

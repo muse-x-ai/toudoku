@@ -1,7 +1,8 @@
 // Playable-match session layer for the Extra engine (human vs CPU).
 //
 //   seat 0 = human, seat 1 = CPU — BOTH seats pick a deck from DECK_LIST
-//   below ('c1' = C-1 コンプレッサー型, 'c2' = C-2 VIPパス型; defaults
+//   below ('c1' = C-1 コンプレッサー型, 'c2' = C-2 VIPパス型,
+//   'training' = 訓練デッキ（コライドンex型）; defaults
 //   human 'c1', CPU 'c2'). Picking the same deck on both seats is a
 //   mirror match. Adding a deck later is a data addition to DECK_LIST
 //   (plus its deck data in decks.mjs), not a code change.
@@ -15,7 +16,7 @@
 import { createGame, legalOptions, applyOption, observe } from './engine.mjs';
 import { CARD_DEFS } from './cards.mjs';
 import { basePolicyAgent, becomingPolicyAgent } from './harness.mjs';
-import { DECK_C1, DECK_C2 } from './decks.mjs';
+import { DECK_C1, DECK_C2, DECK_TRAINING } from './decks.mjs';
 
 export const HUMAN = 0;
 export const CPU = 1;
@@ -27,6 +28,7 @@ export const CPU = 1;
 export const DECK_LIST = [
   { id: 'c1', deck: DECK_C1, label: 'C-1 コンプレッサー型', note: 'トラッシュに龍をためて、ワザを借りて戦う組み立て型' },
   { id: 'c2', deck: DECK_C2, label: 'C-2 VIPパス型', note: 'VIPパスでベンチを一気にそろえる速攻型' },
+  { id: 'training', deck: DECK_TRAINING, label: '訓練デッキ（コライドンex型）', note: 'ツワブキ杯TOP4の型。最初に鍛えた、コライドンex入りのデッキ' },
 ];
 export const DECKS = Object.fromEntries(DECK_LIST.map(d => [d.id, d]));
 const MAX_AUTO_STEPS = 2000; // safety cap for one CPU auto-play stretch
