@@ -1053,6 +1053,46 @@ function BattleScreen({
     }
   }
 
+  // When the dock is empty, say WHY where a reason is honestly
+  // derivable. The case a player actually hits: an evolution card in
+  // hand (or its pre-evolution on the field) whose evolution is not
+  // legal THIS turn — the engine simply offers no option then, which
+  // reads as a bug without a reason. Derivable from public facts:
+  // the matching pre-evolution is in play, it entered play this
+  // turn, or this is the player's own first turn (setup Pokémon
+  // count as just played, and neither player may evolve on their
+  // own first turn).
+  let dockNote = "いまできることはありません";
+  if (!isPending && selection && dockOptions.length === 0) {
+    const myFirstTurn =
+      (view.firstPlayer === 0 && view.turn === 1) ||
+      (view.firstPlayer === 1 && view.turn === 2);
+    const evoReason = (bodies: Poke[]): string => {
+      if (bodies.length === 0) return "進化元が場にいません";
+      if (myFirstTurn) return "自分の最初のターンでは進化できません";
+      if (bodies.every((p) => p.enteredTurn === view.turn))
+        return "このターンに場に出したばかりのポケモンは、まだ進化できません";
+      return "このターンはまだ進化できません";
+    };
+    if (selection.type === "hand" && Array.isArray(obs.self.hand)) {
+      const card = obs.self.hand.find((c) => c.inst === selection.inst);
+      const info = card ? meta.cardInfo[card.def] : undefined;
+      if (info?.evolvesFrom) {
+        const bodies = [obs.self.active, ...obs.self.bench].filter(
+          (p): p is Poke => !!p && p.name === info.evolvesFrom,
+        );
+        dockNote = evoReason(bodies);
+      }
+    } else if (selection.type === "poke") {
+      const poke = findPoke(selection.inst);
+      const handHasEvo =
+        !!poke &&
+        Array.isArray(obs.self.hand) &&
+        obs.self.hand.some((c) => meta.cardInfo[c.def]?.evolvesFrom === poke.name);
+      if (poke && handHasEvo) dockNote = evoReason([poke]);
+    }
+  }
+
   const stadiumOption = !isPending
     ? options.find((o) => o.kind === "useStadium")
     : undefined;
@@ -1432,7 +1472,7 @@ function BattleScreen({
             </div>
             {dockOptions.length === 0 ? (
               <p className="text-[12px] font-bold text-[#5b7a99]">
-                いまできることはありません
+                {dockNote}
               </p>
             ) : (
               <div className="flex flex-col gap-2 max-h-44 overflow-y-auto">

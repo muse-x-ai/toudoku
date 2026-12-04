@@ -2197,6 +2197,11 @@ function pokeView(state, inst) {
     tool: pk.tool ? defOf(state, pk.tool).id : null,
     status: pk.status == null ? [] : [...pk.status],
     abilitiesUsed: Object.keys(pk.abilityUsedTurn).filter(n => pk.abilityUsedTurn[n] === state.turnCount),
+    // When this Pokémon entered play / last evolved (state.turnCount
+    // units): public facts — both players watched them happen — and
+    // the raw material a UI needs to say WHY an evolution is not yet
+    // legal instead of silently offering nothing.
+    enteredTurn: pk.enteredTurn, evolvedTurn: pk.evolvedTurn,
   };
 }
 function playerView(state, seat, isSelf) {

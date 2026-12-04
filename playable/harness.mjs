@@ -5895,7 +5895,40 @@ export function becomingPolicyAgent(variant = {}) {
           }
         } catch { chainIds = null; }
       }
-      const scored = options.map(o => ({ o, d: evaluateOption(state, o, seat, roles) }));
+      // 供給役をベンチに出さない (2026-12-05 採用、判断構造の物差し):
+      // 供給役 (roles.isSupply — りゅうむそうの借り先になるドラゴン)
+      // をベンチに置く手を、物差しにかける前の手の集まりから外す。
+      // 供給役の居場所はトラッシュであり、ベンチでは役割の宣言が
+      // ない。Kenさんの原則 (P19: 必要がない時はベンチに出さない)
+      // に照らした実測 (C-2×ベータ 200戦) では、ベンチに出た供給役
+      // が173回、そのうち技を打ったのは12回だけだった。外す経路は
+      // 2つ: (a) 手札からの playBasic、(b) 山札から直接ベンチに出る
+      // 探す選び (searchDeck で dest='bench')。例外は保険の場面
+      // だけ: ベンチが空で他に出せるたねポケモンがないとき (場切れ
+      // 負けの回避) と、探す選びで最低枚数を供給役なしでは満たせ
+      // ないときは外さない。セットアップの配置は対象外。採用時の
+      // 計測: 未使用の体 2.30→1.77体/戦 (アルファは1.80)、供給役の
+      // 未使用 153→40 (残りはセットアップ配置の分)、物差し1600戦
+      // 49.8% (変更前 48.9%、同種ペア)。variant.noSupplyBench ===
+      // false で採用前のベータに戻る。
+      let pool = options;
+      if (variant.noSupplyBench !== false) {
+        const isSupplyCard = (o) => o.card != null && roles.isSupply(state.cards[o.card]?.def);
+        if (state.phase === 'main' && !state.pending) {
+          const basics = options.filter(o => o.kind === 'playBasic');
+          const insuranceOnly = state.players[seat].bench.length === 0
+            && basics.length > 0 && basics.every(isSupplyCard);
+          if (!insuranceOnly) pool = options.filter(o => !(o.kind === 'playBasic' && isSupplyCard(o)));
+        } else if (state.pending?.kind === 'selectCards' && state.pending.purpose === 'searchDeck' && state.pending.dest === 'bench') {
+          const picks = options.filter(o => o.kind === 'selectPick');
+          const nonSupplyPicks = picks.filter(o => !isSupplyCard(o));
+          if (nonSupplyPicks.length >= (state.pending.min ?? 0)) {
+            pool = options.filter(o => !(o.kind === 'selectPick' && isSupplyCard(o)));
+          }
+        }
+        if (!pool.length) pool = options;
+      }
+      const scored = pool.map(o => ({ o, d: evaluateOption(state, o, seat, roles) }));
       const bestD = Math.min(...scored.map(s => s.d));
       if (!Number.isFinite(bestD)) return options[0];
       let tied = scored.filter(s => s.d <= bestD + EPS);
