@@ -1,0 +1,93 @@
+// Local in-browser replacement for the Space version's RPC client.
+// The whole game (engine + chosen CPU driver) runs in this page: the
+// functions below call the verified playable bundle's session layer
+// (../../playable/game-server.mjs) directly, in the player's browser.
+// There is no server session — a game lives in this tab's memory, so a
+// server restart can never lose a game in progress (a page reload does).
+//
+// The exported `api` object mirrors the Space server's action surface
+// (get_meta / start_game / get_state / play_move) so App.tsx is unchanged
+// apart from this import.
+
+import {
+  startGame,
+  gameView,
+  playMove,
+  CARD_INFO,
+} from "../../playable/game-server.mjs";
+
+// Def ids that have a Japanese card image bundled with the client
+// (src/assets/cards/<def>.jpg). Defs not listed here render as styled
+// text tiles on the client — never a broken image. (Same list as the
+// Space version's server actions.)
+const CARD_IMAGE_DEFS = [
+  "akamatsu",
+  "basic-fire-energy",
+  "basic-grass-energy",
+  "battle-compressor",
+  "budew",
+  "carmine",
+  "crobat-v",
+  "dedenne-gx",
+  "dialga-gx",
+  "double-dragon-energy",
+  "dragapult-ex",
+  "guzma",
+  "hisuian-heavy-ball",
+  "iono",
+  "koraidon-ex",
+  "kyurem",
+  "latias-ex",
+  "marshadow",
+  "megaton-blower",
+  "muscle-band",
+  "mysterious-treasure",
+  "noivern-ex",
+  "path-to-the-peak",
+  "quick-ball",
+  "raihan",
+  "regidrago-v",
+  "regidrago-vstar",
+  "tapu-lele-gx",
+  "ultra-ball",
+  "vs-seeker",
+];
+
+function buildMeta() {
+  const cardImages: Record<string, string> = {};
+  for (const def of CARD_IMAGE_DEFS) cardImages[def] = `${def}.jpg`;
+  return { cardInfo: CARD_INFO, cardImages };
+}
+
+export const api = {
+  async get_meta(_args: Record<string, never>) {
+    return buildMeta();
+  },
+
+  async start_game(args: { driver: "alpha" | "beta"; order: "first" | "second" }) {
+    const payload = startGame({ driver: args.driver, order: args.order });
+    return { ...payload, meta: buildMeta() };
+  },
+
+  async get_state(args: { gameId: string }) {
+    try {
+      return gameView(args.gameId);
+    } catch {
+      throw new Error("対戦が見つかりませんでした。最初からやり直してください。");
+    }
+  },
+
+  async play_move(args: { gameId: string; optionId: string }) {
+    try {
+      return playMove(args.gameId, args.optionId);
+    } catch {
+      throw new Error("その手は選べませんでした。最新の盤面に更新します。");
+    }
+  },
+};
+
+// Type-level mirror of the Space SDK's ApiResponse helper: for an api
+// method K, the awaited return type. Used by App.tsx for its view types.
+export type ApiResponse<T, K extends keyof T> =
+  T[K] extends (...args: never[]) => Promise<infer R> ? R : never;
+export type ApiRequest = unknown;
