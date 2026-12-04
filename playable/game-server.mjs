@@ -6,7 +6,12 @@
 //   human 'c1', CPU 'c2'). Picking the same deck on both seats is a
 //   mirror match. Adding a deck later is a data addition to DECK_LIST
 //   (plus its deck data in decks.mjs), not a code change.
-//   CPU driver: 'alpha' = basePolicyAgent, 'beta' = becomingPolicyAgent
+//   CPU driver: FIXED to 'beta' (becomingPolicyAgent) for players —
+//   Kenさん's instruction 2026-12-05. newSession still accepts a driver
+//   parameter ('alpha' = basePolicyAgent, 'beta' = becomingPolicyAgent)
+//   for the verification tooling (verify.mjs), but the player-facing
+//   entry point startGame() below locks the driver to 'beta', so no
+//   client-supplied choice is honored.
 //
 // Only the declared engine protocol is used (createGame / legalOptions /
 // applyOption / observe). Sessions live in memory: one driver instance
@@ -84,7 +89,7 @@ function advance(s) {
   }
 }
 
-export function newSession({ driver = 'alpha', order = 'second', seed, playerDeck = 'c1', cpuDeck = 'c2' } = {}) {
+export function newSession({ driver = 'beta', order = 'second', seed, playerDeck = 'c1', cpuDeck = 'c2' } = {}) {
   if (driver !== 'alpha' && driver !== 'beta') throw new Error('driver must be alpha or beta');
   const pDeck = DECKS[playerDeck];
   if (!pDeck) throw new Error('playerDeck must be one of: ' + Object.keys(DECKS).join(', '));
@@ -152,8 +157,12 @@ export function applyHuman(s, optionId) {
 
 // Session registry (server memory).
 const sessions = new Map();
-export function startGame(opts) {
-  const s = newSession(opts);
+export function startGame(opts = {}) {
+  // Player-facing entry: the CPU driver is locked to 'beta' here, at the
+  // session layer, whatever the client passes (a stale client offering a
+  // driver choice cannot pick 'alpha'). newSession's driver parameter
+  // remains only for the verification tooling.
+  const s = newSession({ ...opts, driver: 'beta' });
   sessions.set(s.id, s);
   return takePayload(s);
 }

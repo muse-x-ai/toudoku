@@ -536,7 +536,6 @@ export function App() {
   const [screen, setScreen] = useState<"start" | "battle">("start");
   const [deck, setDeck] = useState<string>("c1");
   const [cpuDeck, setCpuDeck] = useState<string>("c2");
-  const [driver, setDriver] = useState<"alpha" | "beta">("beta");
   const [order, setOrder] = useState<"first" | "second">("first");
   const [meta, setMeta] = useState<Meta | null>(null);
   const [view, setView] = useState<View | null>(null);
@@ -618,7 +617,6 @@ export function App() {
 
   const startMutation = useMutation({
     mutationFn: async (args: {
-      driver: "alpha" | "beta";
       order: "first" | "second";
       playerDeck: string;
       cpuDeck: string;
@@ -709,8 +707,6 @@ export function App() {
         setDeck={setDeck}
         cpuDeck={cpuDeck}
         setCpuDeck={setCpuDeck}
-        driver={driver}
-        setDriver={setDriver}
         order={order}
         setOrder={setOrder}
         starting={startMutation.isPending}
@@ -718,7 +714,7 @@ export function App() {
         errorText={screen === "start" ? errorText : null}
         onStart={() => {
           setErrorText(null);
-          startMutation.mutate({ driver, order, playerDeck: deck, cpuDeck });
+          startMutation.mutate({ order, playerDeck: deck, cpuDeck });
         }}
       />
     );
@@ -756,8 +752,6 @@ function StartScreen({
   setDeck,
   cpuDeck,
   setCpuDeck,
-  driver,
-  setDriver,
   order,
   setOrder,
   starting,
@@ -769,8 +763,6 @@ function StartScreen({
   setDeck: (d: string) => void;
   cpuDeck: string;
   setCpuDeck: (d: string) => void;
-  driver: "alpha" | "beta";
-  setDriver: (d: "alpha" | "beta") => void;
   order: "first" | "second";
   setOrder: (o: "first" | "second") => void;
   starting: boolean;
@@ -872,9 +864,28 @@ function StartScreen({
           <div className="text-[13px] font-black text-[#173a5e] mb-2">
             CPUドライバー
           </div>
-          <div className="flex gap-3">
-            {choiceCard(driver === "alpha", () => setDriver("alpha"), "アルファ", "場面ごとに最善手を積み上げる、基本に忠実な打ち手")}
-            {choiceCard(driver === "beta", () => setDriver("beta"), "ベータ", "場のつながりから次の形を読む、発想型の打ち手")}
+          <div
+            className="rounded-[20px] p-3.5 text-left"
+            style={{
+              background: "#ffffff",
+              color: "#173a5e",
+              border: "3px solid #d8ecfa",
+              boxShadow: "0 6px 16px rgba(23,58,94,0.18)",
+              minHeight: 92,
+            }}
+          >
+            <div className="text-xl font-black leading-tight">
+              ベータ
+              <span className="ml-2 inline-block rounded-full bg-[#ffc61a] text-[#173a5e] text-[11px] font-black px-2 py-0.5 align-middle">
+                固定
+              </span>
+            </div>
+            <div
+              className="text-[12px] font-bold mt-1 leading-snug"
+              style={{ color: "#5b7a99" }}
+            >
+              場のつながりから次の形を読む、発想型の打ち手
+            </div>
           </div>
         </div>
 

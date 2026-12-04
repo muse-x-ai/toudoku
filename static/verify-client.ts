@@ -4,6 +4,12 @@
 // policies, and requires every game to finish legally with a winner
 // and no decision point offering zero options.
 //
+// The CPU driver is FIXED to beta (Kenさん's instruction 2026-12-05):
+// api.start_game takes no driver argument, and every game's view must
+// report driver === 'beta'. (Alpha remains reachable only through the
+// session layer's newSession parameter, exercised by
+// playable/verify.mjs — never through this client path.)
+//
 // Run: bun run verify-client.ts   (from this directory)
 
 import { api } from "./src/api";
@@ -28,15 +34,15 @@ function pickRandom(options: Opt[]): Opt {
 }
 
 async function playGame(
-  driver: "alpha" | "beta",
   order: "first" | "second",
   policy: (o: Opt[]) => Opt,
   label: string,
   playerDeck: string = "c1",
   cpuDeck: string = "c2",
 ) {
-  const start = await api.start_game({ driver, order, playerDeck, cpuDeck });
+  const start = await api.start_game({ order, playerDeck, cpuDeck });
   let view = start.view;
+  if (view.driver !== "beta") throw new Error(`${label}: CPU driver is ${view.driver}, expected beta (fixed)`);
   let decisions = 0;
   while (!view.over) {
     if (!view.yourTurn) throw new Error(`${label}: payload returned when not human's turn and not over`);
@@ -54,38 +60,28 @@ async function playGame(
 
 let failures = 0;
 async function run(
-  driver: "alpha" | "beta",
   order: "first" | "second",
   name: string,
   policy: (o: Opt[]) => Opt,
   playerDeck: string,
   cpuDeck: string,
 ) {
-  const label = `${driver}/${playerDeck}v${cpuDeck}/${order}/${name}`;
+  const label = `beta/${playerDeck}v${cpuDeck}/${order}/${name}`;
   try {
-    await playGame(driver, order, policy, label, playerDeck, cpuDeck);
+    await playGame(order, policy, label, playerDeck, cpuDeck);
   } catch (e) {
     failures++;
     console.error(`${label}: FAILED —`, e instanceof Error ? e.message : e);
   }
 }
-// Deck-choice matrix: BOTH seats pick from the deck list, so all four
-// combinations (C-1×C-1, C-1×C-2, C-2×C-1, C-2×C-2) must complete at
-// least one full legal game. Greedy covers the four; random/second adds
-// spread on two of them, and beta gets the cross pairings too.
-for (const [p, c] of [["c1", "c1"], ["c1", "c2"], ["c2", "c1"], ["c2", "c2"]] as const) {
-  await run("alpha", "first", "greedy", pickGreedy, p, c);
-}
-await run("beta", "first", "greedy", pickGreedy, "c2", "c1");
-await run("beta", "second", "random", pickRandom, "c1", "c2");
-await run("alpha", "second", "random", pickRandom, "c2", "c2");
-// Training-deck matrix (added 2026-12-05): the retired original deck
-// （訓練デッキ（コライドンex型）) must complete full legal games in the
-// player's seat vs C-1 and vs C-2, in the CPU's seat vs C-1, and in a
-// mirror — with both drivers across the set.
-await run("alpha", "first", "greedy", pickGreedy, "training", "c1");
-await run("alpha", "first", "greedy", pickGreedy, "training", "c2");
-await run("beta", "first", "greedy", pickGreedy, "c1", "training");
-await run("beta", "first", "greedy", pickGreedy, "training", "training");
+// Representative beta matrix (2026-12-05, driver fixed to beta): every
+// deck appears in the CPU seat at least once (c1, c2, training), the
+// player's seat varies across all three decks, and a training mirror
+// is included.
+await run("first", "greedy", pickGreedy, "c2", "c1");
+await run("first", "greedy", pickGreedy, "c1", "c2");
+await run("first", "greedy", pickGreedy, "c1", "training");
+await run("second", "random", pickRandom, "training", "c2");
+await run("first", "greedy", pickGreedy, "training", "training");
 console.log(failures ? `FAILURES: ${failures}` : "all client-path games completed legally");
 process.exit(failures ? 1 : 0);

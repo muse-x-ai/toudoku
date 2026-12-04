@@ -1,5 +1,5 @@
 // Local in-browser replacement for the Space version's RPC client.
-// The whole game (engine + chosen CPU driver) runs in this page: the
+// The whole game (engine + the CPU driver — beta, fixed) runs in this page: the
 // functions below call the verified playable bundle's session layer
 // (../../playable/game-server.mjs) directly, in the player's browser.
 // There is no server session — a game lives in this tab's memory, so a
@@ -78,13 +78,14 @@ export const api = {
   },
 
   async start_game(args: {
-    driver: "alpha" | "beta";
     order: "first" | "second";
     playerDeck: string;
     cpuDeck: string;
   }) {
+    // No driver argument: the CPU is always beta. The session layer's
+    // startGame() locks the driver to 'beta' as well, so a stale client
+    // that still passes a driver choice has it ignored.
     const payload = startGame({
-      driver: args.driver,
       order: args.order,
       playerDeck: args.playerDeck,
       cpuDeck: args.cpuDeck,
