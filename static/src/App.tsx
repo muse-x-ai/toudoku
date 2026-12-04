@@ -75,28 +75,37 @@ function CardFace({
   meta,
   width,
   dim,
+  fill,
 }: {
   def: string;
   meta: Meta;
-  width: number;
+  // number = fixed px width; string = CSS width with the card aspect
+  // ratio deciding the height; fill = height-driven (fills its box).
+  width: number | string;
   dim?: boolean;
+  fill?: boolean;
 }) {
   const file = meta.cardImages[def];
   const url = file ? CARD_IMAGE_URLS[file] : undefined;
   const info = meta.cardInfo[def];
-  const height = Math.round((width * 614) / 440);
+  const fixed = typeof width === "number" && !fill;
+  const height = fixed ? Math.round((width * 614) / 440) : undefined;
+  const sizeStyle: React.CSSProperties = fill
+    ? { height: "100%", width: "auto", aspectRatio: "440 / 614", maxWidth: "100%" }
+    : fixed
+      ? { width, height }
+      : { width, aspectRatio: "440 / 614" };
   if (url) {
     return (
       <img
         src={url}
         alt={info?.name ?? def}
-        width={width}
+        width={fixed ? width : undefined}
         height={height}
         draggable={false}
         className="rounded-[8px] select-none"
         style={{
-          width,
-          height,
+          ...sizeStyle,
           objectFit: "cover",
           opacity: dim ? 0.45 : 1,
           boxShadow: "0 3px 8px rgba(23,58,94,0.28)",
@@ -111,8 +120,7 @@ function CardFace({
     <div
       className="rounded-[8px] select-none flex flex-col overflow-hidden"
       style={{
-        width,
-        height,
+        ...sizeStyle,
         opacity: dim ? 0.45 : 1,
         background: "linear-gradient(160deg,#ffffff 0%,#eaf6ff 100%)",
         border: `2px solid ${ts.bg}`,
@@ -165,12 +173,18 @@ function PokeTile({
   poke,
   meta,
   large,
+  fill,
+  fluid,
   selected,
   onTap,
 }: {
   poke: Poke;
   meta: Meta;
   large?: boolean;
+  // fill: the card takes the height its flex parent offers (active slot).
+  fill?: boolean;
+  // fluid: the card takes the width of its grid cell (bench row).
+  fluid?: boolean;
   selected?: boolean;
   onTap?: () => void;
 }) {
@@ -182,7 +196,13 @@ function PokeTile({
   const content = (
     <div
       className="relative flex flex-col items-center gap-1"
-      style={{ width: large ? 168 : 76 }}
+      style={
+        fill
+          ? { height: "100%" }
+          : fluid
+            ? { width: "100%", maxWidth: 76 }
+            : { width: large ? 168 : 76 }
+      }
     >
       <div
         className="relative rounded-[10px]"
@@ -190,9 +210,17 @@ function PokeTile({
           outline: selected ? "3px solid #ffc61a" : "none",
           outlineOffset: 2,
           borderRadius: 10,
+          ...(fill
+            ? { flex: "1 1 0", minHeight: 0, display: "flex", justifyContent: "center" }
+            : null),
         }}
       >
-        <CardFace def={poke.def} meta={meta} width={width} />
+        <CardFace
+          def={poke.def}
+          meta={meta}
+          width={fluid ? "100%" : width}
+          fill={fill}
+        />
         {poke.damage > 0 && (
           <span
             className="absolute -top-2 -right-2 rounded-full px-1.5 py-0.5 text-[11px] font-black text-white"
@@ -211,7 +239,47 @@ function PokeTile({
           </span>
         )}
       </div>
-      <div className="w-full px-0.5">
+      {!large && !fill ? (
+        // Bench tiles: the HP readout rides on the card's lower edge
+        // (Pocket-style) so the bench row is only as tall as the card —
+        // this is what lets the whole board fit a short phone viewport.
+        <div
+          className="px-1.5 py-[3px] flex items-center gap-1"
+          style={{
+            position: "absolute",
+            bottom: 0,
+            left: "50%",
+            transform: "translateX(-50%)",
+            width: fluid ? "100%" : 64,
+            background: "rgba(255,255,255,0.88)",
+            borderRadius: "0 0 8px 8px",
+          }}
+        >
+          <span className="font-black text-[11px] text-[#173a5e] leading-none">
+            {remain}
+          </span>
+          <div
+            className="flex-1 h-[5px] rounded-full overflow-hidden"
+            style={{ background: "#d7e9f7" }}
+            role="progressbar"
+            aria-valuenow={remain}
+            aria-valuemin={0}
+            aria-valuemax={maxHp}
+            aria-label={`残りHP ${remain}`}
+          >
+            <div
+              className="h-full rounded-full"
+              style={{
+                width: `${pct}%`,
+                background:
+                  pct > 50 ? "#43c04a" : pct > 25 ? "#f5b81d" : "#e8402a",
+                transition: "width 300ms ease",
+              }}
+            />
+          </div>
+        </div>
+      ) : (
+      <div className={`w-full px-0.5${fill ? " shrink-0" : ""}`}>
         <div className="flex items-baseline justify-center gap-1">
           <span
             className={`font-black ${large ? "text-xl" : "text-[13px]"} text-[#173a5e]`}
@@ -241,6 +309,8 @@ function PokeTile({
             }}
           />
         </div>
+      </div>
+      )}
         {large && <EnergyChips defs={poke.energies} meta={meta} />}
         {large && poke.status.length > 0 && (
           <div className="flex gap-1 justify-center mt-0.5">
@@ -255,7 +325,6 @@ function PokeTile({
             ))}
           </div>
         )}
-      </div>
     </div>
   );
   if (!onTap) return content;
@@ -265,21 +334,29 @@ function PokeTile({
       onClick={onTap}
       aria-label={`${poke.name}（残りHP ${remain}）`}
       className="p-0 bg-transparent border-0 cursor-pointer"
-      style={{ minHeight: 0 }}
+      style={{ minHeight: 0, ...(fill ? { height: "100%" } : null) }}
     >
       {content}
     </button>
   );
 }
 
-function EmptySlot({ label, width = 64 }: { label: string; width?: number }) {
-  const height = Math.round((width * 614) / 440);
+function EmptySlot({
+  label,
+  width = 64,
+}: {
+  label: string;
+  width?: number | string;
+}) {
+  const fixed = typeof width === "number";
   return (
     <div
       className="rounded-[8px] flex items-center justify-center text-[10px] font-bold text-[#8fb6d9]"
       style={{
         width,
-        height,
+        ...(fixed
+          ? { height: Math.round((width * 614) / 440) }
+          : { aspectRatio: "440 / 614" }),
         border: "2px dashed #bcd9f2",
         background: "rgba(255,255,255,0.35)",
       }}
@@ -294,7 +371,7 @@ function EmptySlot({ label, width = 64 }: { label: string; width?: number }) {
 
 function PrizeRow({ count }: { count: number }) {
   return (
-    <div className="flex items-center gap-[3px]" aria-label={`サイド残り ${count}枚`}>
+    <div className="flex items-center gap-[3px] shrink-0" aria-label={`サイド残り ${count}枚`}>
       {Array.from({ length: 6 }, (_, i) => (
         <span
           key={i}
@@ -329,9 +406,9 @@ function ZoneChips({
 }) {
   const handCount = typeof side.hand === "number" ? side.hand : side.hand.length;
   const chip =
-    "rounded-full bg-white/85 px-2.5 py-1 text-[11px] font-bold text-[#173a5e] shadow-sm border border-[#cfe8fa]";
+    "rounded-full bg-white/85 px-2 py-1 text-[11px] font-bold text-[#173a5e] shadow-sm border border-[#cfe8fa] shrink-0 whitespace-nowrap";
   return (
-    <div className="flex flex-wrap gap-1.5 items-center justify-center">
+    <div className="flex flex-nowrap gap-1.5 items-center overflow-x-auto">
       <PrizeRow count={side.prizesCount} />
       <span className={chip}>山札 {side.deckCount}</span>
       <span className={chip}>手札 {handCount}</span>
@@ -457,6 +534,7 @@ type Selection =
 
 export function App() {
   const [screen, setScreen] = useState<"start" | "battle">("start");
+  const [deck, setDeck] = useState<"c1" | "c2">("c1");
   const [driver, setDriver] = useState<"alpha" | "beta">("beta");
   const [order, setOrder] = useState<"first" | "second">("first");
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -538,8 +616,11 @@ export function App() {
   };
 
   const startMutation = useMutation({
-    mutationFn: async (args: { driver: "alpha" | "beta"; order: "first" | "second" }) =>
-      await api.start_game(args),
+    mutationFn: async (args: {
+      driver: "alpha" | "beta";
+      order: "first" | "second";
+      playerDeck: "c1" | "c2";
+    }) => await api.start_game(args),
     onSuccess: (payload: StartPayload) => {
       setMeta(payload.meta);
       setLog([]);
@@ -622,6 +703,8 @@ export function App() {
   if (screen === "start" || !view || !displayObs || !meta) {
     return (
       <StartScreen
+        deck={deck}
+        setDeck={setDeck}
         driver={driver}
         setDriver={setDriver}
         order={order}
@@ -631,7 +714,7 @@ export function App() {
         errorText={screen === "start" ? errorText : null}
         onStart={() => {
           setErrorText(null);
-          startMutation.mutate({ driver, order });
+          startMutation.mutate({ driver, order, playerDeck: deck });
         }}
       />
     );
@@ -661,6 +744,8 @@ export function App() {
 // ---- start screen ----
 
 function StartScreen({
+  deck,
+  setDeck,
   driver,
   setDriver,
   order,
@@ -670,6 +755,8 @@ function StartScreen({
   errorText,
   onStart,
 }: {
+  deck: "c1" | "c2";
+  setDeck: (d: "c1" | "c2") => void;
   driver: "alpha" | "beta";
   setDriver: (d: "alpha" | "beta") => void;
   order: "first" | "second";
@@ -679,61 +766,61 @@ function StartScreen({
   errorText: string | null;
   onStart: () => void;
 }) {
-  const driverCard = (
-    id: "alpha" | "beta",
+  const choiceCard = (
+    active: boolean,
+    onPick: () => void,
     title: string,
     note: string,
-  ) => {
-    const active = driver === id;
-    return (
-      <button
-        type="button"
-        onClick={() => setDriver(id)}
-        aria-pressed={active}
-        className="flex-1 rounded-[20px] p-4 text-left cursor-pointer transition-transform"
-        style={{
-          background: active
-            ? "linear-gradient(160deg,#2b7de9,#1c56b8)"
-            : "#ffffff",
-          color: active ? "#ffffff" : "#173a5e",
-          border: active ? "3px solid #ffc61a" : "3px solid #d8ecfa",
-          boxShadow: "0 6px 16px rgba(23,58,94,0.18)",
-          minHeight: 104,
-        }}
+  ) => (
+    <button
+      type="button"
+      onClick={onPick}
+      aria-pressed={active}
+      className="flex-1 rounded-[20px] p-3.5 text-left cursor-pointer transition-transform"
+      style={{
+        background: active
+          ? "linear-gradient(160deg,#2b7de9,#1c56b8)"
+          : "#ffffff",
+        color: active ? "#ffffff" : "#173a5e",
+        border: active ? "3px solid #ffc61a" : "3px solid #d8ecfa",
+        boxShadow: "0 6px 16px rgba(23,58,94,0.18)",
+        minHeight: 92,
+      }}
+    >
+      <div className="text-xl font-black leading-tight">{title}</div>
+      <div
+        className="text-[12px] font-bold mt-1 leading-snug"
+        style={{ color: active ? "#dceeff" : "#5b7a99" }}
       >
-        <div className="text-2xl font-black">{title}</div>
-        <div
-          className="text-[13px] font-bold mt-1 leading-snug"
-          style={{ color: active ? "#dceeff" : "#5b7a99" }}
-        >
-          {note}
+        {note}
+      </div>
+      {active && (
+        <div className="mt-2 inline-block rounded-full bg-[#ffc61a] text-[#173a5e] text-[11px] font-black px-2 py-0.5">
+          選択中
         </div>
-        {active && (
-          <div className="mt-2 inline-block rounded-full bg-[#ffc61a] text-[#173a5e] text-[11px] font-black px-2 py-0.5">
-            選択中
-          </div>
-        )}
-      </button>
-    );
-  };
+      )}
+    </button>
+  );
+  const deckLabel = deck === "c2" ? "C-2 VIPパス型" : "C-1 コンプレッサー型";
   return (
-    <div className="font-round min-h-dvh w-full flex justify-center"
+    <div className="font-round h-dvh w-full overflow-y-auto"
       style={{ background: "linear-gradient(180deg,#8fd4ff 0%,#cdefff 55%,#eaf8ff 100%)" }}
     >
-      <div className="w-full max-w-[430px] px-5 pt-10 pb-8 flex flex-col items-center">
+      <div className="w-full max-w-[430px] mx-auto px-5 py-5 flex flex-col items-center justify-center min-h-full">
         <div className="text-center pop-in">
           <div
             className="font-black text-[#173a5e]"
-            style={{ fontSize: 92, lineHeight: 1.25, letterSpacing: "0.04em", textShadow: "0 10px 24px rgba(43,125,233,0.35)" }}
+            style={{ fontSize: 72, lineHeight: 1.25, letterSpacing: "0.04em", textShadow: "0 10px 24px rgba(43,125,233,0.35)" }}
           >
             龘毒
           </div>
-          <div className="mt-1 inline-block rounded-full bg-[#ffc61a] px-4 py-1 text-lg font-black text-[#173a5e] shadow">
+          <div className="mt-1 inline-block rounded-full bg-[#ffc61a] px-4 py-1 text-base font-black text-[#173a5e] shadow">
             トウドク
           </div>
         </div>
-        <p className="mt-6 text-center text-[15px] font-bold text-[#2c5a86] leading-relaxed">
-          あなた：C-1 コンプレッサー型
+        <p className="mt-4 text-center text-[14px] font-bold text-[#2c5a86] leading-relaxed">
+          あなた：{deckLabel}
+          {deck === "c2" ? "（ミラーマッチ）" : ""}
           <br />
           CPU：C-2 VIPパス型に固定
         </p>
@@ -741,19 +828,59 @@ function StartScreen({
           本物のエクストラ対戦（60枚デッキ・サイド6枚）をポケポケ風の画面で
         </p>
 
-        <div className="mt-7 w-full">
+        <div className="mt-5 w-full">
           <div className="text-[13px] font-black text-[#173a5e] mb-2">
-            CPUの打ち手を選ぶ
+            自分のデッキ
           </div>
           <div className="flex gap-3">
-            {driverCard("alpha", "アルファ", "場面ごとに最善手を積み上げる、基本に忠実な打ち手")}
-            {driverCard("beta", "ベータ", "場のつながりから次の形を読む、発想型の打ち手")}
+            {choiceCard(
+              deck === "c1",
+              () => setDeck("c1"),
+              "C-1 コンプレッサー型",
+              "トラッシュに龍をためて、ワザを借りて戦う組み立て型",
+            )}
+            {choiceCard(
+              deck === "c2",
+              () => setDeck("c2"),
+              "C-2 VIPパス型",
+              "VIPパスでベンチを一気にそろえる速攻型。CPUと同じデッキのミラーマッチになる",
+            )}
           </div>
         </div>
 
-        <div className="mt-6 w-full">
+        <div className="mt-4 w-full">
           <div className="text-[13px] font-black text-[#173a5e] mb-2">
-            手番を選ぶ
+            CPUのデッキ（C-2固定）
+          </div>
+          <div
+            className="rounded-[20px] px-4 py-3 flex items-center justify-between"
+            style={{
+              background: "rgba(255,255,255,0.65)",
+              border: "2px dashed #bcd9f2",
+            }}
+          >
+            <span className="text-base font-black text-[#173a5e]">
+              C-2 VIPパス型
+            </span>
+            <span className="text-[12px] font-bold text-[#5b7a99]">
+              メイン機・固定
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-4 w-full">
+          <div className="text-[13px] font-black text-[#173a5e] mb-2">
+            CPUドライバー
+          </div>
+          <div className="flex gap-3">
+            {choiceCard(driver === "alpha", () => setDriver("alpha"), "アルファ", "場面ごとに最善手を積み上げる、基本に忠実な打ち手")}
+            {choiceCard(driver === "beta", () => setDriver("beta"), "ベータ", "場のつながりから次の形を読む、発想型の打ち手")}
+          </div>
+        </div>
+
+        <div className="mt-4 w-full">
+          <div className="text-[13px] font-black text-[#173a5e] mb-2">
+            先攻・後攻
           </div>
           <div
             className="flex rounded-full p-1"
@@ -795,7 +922,7 @@ function StartScreen({
           type="button"
           disabled={starting}
           onClick={onStart}
-          className="mt-8 w-full rounded-full py-4 text-2xl font-black text-white cursor-pointer"
+          className="mt-6 w-full rounded-full py-4 text-2xl font-black text-white cursor-pointer"
           style={{
             background: starting
               ? "#9db9d6"
@@ -945,12 +1072,18 @@ function BattleScreen({
   const skyField = obs.stadium?.def === "sky-field";
 
   const benchRow = (side: Side, isSelf: boolean) => (
-    <div className="flex flex-wrap gap-1.5 justify-center min-h-[104px]">
+    <div
+      className="grid gap-1"
+      style={{
+        gridTemplateColumns: `repeat(${benchLimit(skyField)}, minmax(0, 1fr))`,
+      }}
+    >
       {side.bench.map((p) => (
+        <div key={p.inst} className="flex justify-center min-w-0">
         <PokeTile
-          key={p.inst}
           poke={p}
           meta={meta}
+          fluid
           selected={selection?.type === "poke" && selection.inst === p.inst}
           onTap={
             isSelf && inputEnabled && !isPending
@@ -963,11 +1096,16 @@ function BattleScreen({
               : undefined
           }
         />
+        </div>
       ))}
       {Array.from(
         { length: Math.max(0, benchLimit(skyField) - side.bench.length) },
         (_, i) => (
-          <EmptySlot key={`e-${i}`} label="ベンチ" />
+          <div key={`e-${i}`} className="flex justify-center min-w-0">
+            <div style={{ width: "100%", maxWidth: 76 }}>
+              <EmptySlot label="ベンチ" width="100%" />
+            </div>
+          </div>
         ),
       )}
     </div>
@@ -975,11 +1113,12 @@ function BattleScreen({
 
   const activeArea = (side: Side, isSelf: boolean) =>
     side.active ? (
-      <div className="flex justify-center">
+      <div className="h-full flex justify-center">
         <PokeTile
           poke={side.active}
           meta={meta}
           large
+          fill
           selected={
             selection?.type === "poke" && selection.inst === side.active.inst
           }
@@ -997,26 +1136,28 @@ function BattleScreen({
         />
       </div>
     ) : (
-      <div className="flex justify-center py-2">
+      <div className="h-full flex items-center justify-center">
         <EmptySlot label="バトル場" width={110} />
       </div>
     );
 
   const selfHand = Array.isArray(obs.self.hand) ? obs.self.hand : [];
   const driverName = view.driver === "beta" ? "ベータ" : "アルファ";
+  const playerDeckLabel =
+    view.playerDeck === "c2" ? "C-2 VIPパス型" : "C-1 コンプレッサー型";
 
   return (
     <div
-      className="font-round min-h-dvh w-full flex justify-center"
+      className="font-round h-dvh w-full flex justify-center overflow-hidden"
       style={{
         background:
           "linear-gradient(180deg,#8fd4ff 0%,#bdeaff 30%,#d8f4ff 60%,#eaf8ff 100%)",
       }}
     >
-      <div className="w-full max-w-[430px] relative flex flex-col px-3 pt-3 pb-4">
+      <div className="w-full max-w-[430px] relative flex flex-col h-full px-3 pt-2 pb-2">
         {/* ===== opponent ===== */}
-        <section aria-label="相手の場">
-          <div className="flex items-center justify-between mb-1.5">
+        <section aria-label="相手の場" className="flex flex-col flex-1 min-h-0">
+          <div className="flex items-center justify-between mb-1 shrink-0">
             <div className="flex items-center gap-2">
               <span
                 className="rounded-full px-3 py-1 text-[13px] font-black text-white shadow"
@@ -1037,9 +1178,9 @@ function BattleScreen({
               最初から
             </button>
           </div>
-          {benchRow(obs.opponent, false)}
-          <div className="mt-1">{activeArea(obs.opponent, false)}</div>
-          <div className="mt-1.5">
+          <div className="shrink-0">{benchRow(obs.opponent, false)}</div>
+          <div className="flex-1 min-h-0 mt-1">{activeArea(obs.opponent, false)}</div>
+          <div className="mt-1 shrink-0">
             <ZoneChips
               side={obs.opponent}
               isSelf={false}
@@ -1049,7 +1190,7 @@ function BattleScreen({
         </section>
 
         {/* ===== middle band ===== */}
-        <div className="flex items-stretch gap-2 mt-3">
+        <div className="flex items-stretch gap-2 mt-2 shrink-0">
           <button
             type="button"
             disabled={!stadiumOption}
@@ -1114,7 +1255,7 @@ function BattleScreen({
         {logOpen && (
           <div
             ref={logScrollRef}
-            className="mt-2 rounded-[14px] bg-white/90 border-2 border-[#d8ecfa] px-3 py-2 max-h-44 overflow-y-auto"
+            className="mt-2 rounded-[14px] bg-white/90 border-2 border-[#d8ecfa] px-3 py-2 max-h-40 overflow-y-auto shrink-0"
             aria-label="バトルログ"
           >
             {log.length === 0 ? (
@@ -1147,21 +1288,32 @@ function BattleScreen({
         )}
 
         {/* ===== self ===== */}
-        <section aria-label="自分の場" className="mt-3">
-          <div className="mb-1.5">
+        <section aria-label="自分の場" className="flex flex-col flex-1 min-h-0 mt-2">
+          <div className="flex items-center gap-2 mb-1 shrink-0">
+            <span
+              className="rounded-full px-3 py-1 text-[13px] font-black text-white shadow"
+              style={{ background: "#2b7de9" }}
+            >
+              あなた
+            </span>
+            <span className="text-[11px] font-bold text-[#2c5a86]">
+              {playerDeckLabel}
+            </span>
+          </div>
+          <div className="mb-1 shrink-0">
             <ZoneChips
               side={obs.self}
               isSelf
               onShowZone={(title, cards) => setZoneSheet({ title, cards })}
             />
           </div>
-          {activeArea(obs.self, true)}
-          <div className="mt-1">{benchRow(obs.self, true)}</div>
+          <div className="flex-1 min-h-0">{activeArea(obs.self, true)}</div>
+          <div className="mt-1 shrink-0">{benchRow(obs.self, true)}</div>
         </section>
 
         {/* ===== prompt ===== */}
         <div
-          className="mt-3 rounded-full px-4 py-2 text-center text-[13px] font-black text-white shadow"
+          className="mt-2 rounded-full px-4 py-2 text-center text-[13px] font-black text-white shadow shrink-0"
           style={{
             background: view.yourTurn && !view.over ? "#2b7de9" : "#7d99b5",
           }}
@@ -1180,7 +1332,11 @@ function BattleScreen({
 
         {/* ===== pending selection sheet ===== */}
         {isPending && (
-          <div className="mt-2 rounded-[18px] bg-white p-3 shadow-lg pop-in" aria-label="選択肢">
+          <div
+            className="mt-2 rounded-[18px] bg-white p-3 shadow-lg pop-in shrink-0 overflow-y-auto"
+            style={{ maxHeight: "34dvh" }}
+            aria-label="選択肢"
+          >
             {pendingTiles.length > 0 && (
               <div className="flex flex-wrap gap-2 justify-center">
                 {pendingTiles.map((opt) => {
@@ -1260,7 +1416,7 @@ function BattleScreen({
 
         {/* ===== action dock (main phase) ===== */}
         {!isPending && selection && (
-          <div className="mt-2 rounded-[18px] bg-white p-3 shadow-lg pop-in" aria-label={`${dockTitle}のできること`}>
+          <div className="mt-2 rounded-[18px] bg-white p-3 shadow-lg pop-in shrink-0" aria-label={`${dockTitle}のできること`}>
             <div className="flex items-center justify-between mb-2">
               <span className="text-[13px] font-black text-[#173a5e]">
                 {dockTitle}
@@ -1279,7 +1435,7 @@ function BattleScreen({
                 いまできることはありません
               </p>
             ) : (
-              <div className="flex flex-col gap-2 max-h-56 overflow-y-auto">
+              <div className="flex flex-col gap-2 max-h-44 overflow-y-auto">
                 {dockOptions.map((opt) => {
                   if (opt.kind === "attack") {
                     const d = attackDisplay(
@@ -1347,7 +1503,7 @@ function BattleScreen({
         )}
 
         {/* ===== hand + end turn ===== */}
-        <div className="flex items-end gap-2 mt-3">
+        <div className="flex items-end gap-2 mt-2 shrink-0">
           <div
             className="flex-1 flex gap-0 overflow-x-auto pt-3 pb-2 px-2 rounded-[18px] min-w-0"
             style={{
@@ -1391,7 +1547,11 @@ function BattleScreen({
                       outlineOffset: 2,
                     }}
                   >
-                    <CardFace def={c.def} meta={meta} width={84} />
+                    <CardFace
+                      def={c.def}
+                      meta={meta}
+                      width="clamp(50px, 9.2dvh, 84px)"
+                    />
                   </span>
                 </button>
               );
@@ -1453,7 +1613,8 @@ function BattleScreen({
                 {winReasonText(view.winReason)}
               </p>
               <p className="mt-1 text-[12px] font-bold text-[#5b7a99]">
-                CPU・{driverName}（C-2 VIPパス型）との対戦 ・ {view.turn}ターン
+                あなた（{playerDeckLabel}） vs CPU・{driverName}（C-2
+                VIPパス型）・ {view.turn}ターン
               </p>
               <button
                 type="button"

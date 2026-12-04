@@ -1,7 +1,9 @@
 // Playable-match session layer for the Extra engine (human vs CPU).
 //
-//   seat 0 = human, deck C-1 コンプレッサー型 (decks/regidrago-c1-a1.json)
-//   seat 1 = CPU,   deck C-2 VIPパス型 (decks/regidrago-c2-vip.json), FIXED
+//   seat 0 = human, deck chosen on the start screen: 'c1' = C-1
+//     コンプレッサー型 (decks/regidrago-c1-a1.json) or 'c2' = C-2
+//     VIPパス型 (decks/regidrago-c2-vip.json) — picking 'c2' is a mirror.
+//   seat 1 = CPU,   deck C-2 VIPパス型, FIXED (the main machine)
 //   CPU driver: 'alpha' = basePolicyAgent, 'beta' = becomingPolicyAgent
 //
 // Only the declared engine protocol is used (createGame / legalOptions /
@@ -16,6 +18,13 @@ import { DECK_C1, DECK_C2 } from './decks.mjs';
 
 export const HUMAN = 0;
 export const CPU = 1;
+
+// Player-selectable decks (CPU is always C-2).
+export const PLAYER_DECKS = {
+  c1: { deck: DECK_C1, label: 'C-1 コンプレッサー型' },
+  c2: { deck: DECK_C2, label: 'C-2 VIPパス型' },
+};
+export const CPU_DECK_LABEL = 'C-2 VIPパス型';
 const MAX_AUTO_STEPS = 2000; // safety cap for one CPU auto-play stretch
 
 // ---- card display info for the UI (def id -> static facts) ----
@@ -69,8 +78,10 @@ function advance(s) {
   }
 }
 
-export function newSession({ driver = 'alpha', order = 'second', seed } = {}) {
+export function newSession({ driver = 'alpha', order = 'second', seed, playerDeck = 'c1' } = {}) {
   if (driver !== 'alpha' && driver !== 'beta') throw new Error('driver must be alpha or beta');
+  const pDeck = PLAYER_DECKS[playerDeck];
+  if (!pDeck) throw new Error('playerDeck must be c1 or c2');
   const agent = driver === 'beta' ? becomingPolicyAgent() : basePolicyAgent();
   const wantFirst = order === 'first' ? HUMAN : CPU;
   const base = seed ?? Math.floor(Math.random() * 1e9);
@@ -78,16 +89,16 @@ export function newSession({ driver = 'alpha', order = 'second', seed } = {}) {
   // firstPlayer is decided by the engine's own coin flip at createGame;
   // pick the first seed whose flip matches the human's chosen order.
   for (let i = 0; i < 500 && !state; i++) {
-    const st = createGame(DECK_C1, DECK_C2, base + i);
+    const st = createGame(pDeck.deck, DECK_C2, base + i);
     if (st.firstPlayer === wantFirst) { state = st; usedSeed = base + i; }
   }
-  if (!state) { state = createGame(DECK_C1, DECK_C2, base); usedSeed = base; }
+  if (!state) { state = createGame(pDeck.deck, DECK_C2, base); usedSeed = base; }
   const s = {
-    id: 'g' + usedSeed.toString(36) + '-' + driver,
-    state, agent, driver, seed: usedSeed,
+    id: 'g' + usedSeed.toString(36) + '-' + driver + '-' + playerDeck,
+    state, agent, driver, seed: usedSeed, playerDeck,
     logCursor: state.log.length, frames: [], lines: [],
   };
-  s.lines.push({ kind: 'info', text: `対戦開始：あなた（C-1 コンプレッサー型） vs CPU・${driver === 'beta' ? 'ベータ' : 'アルファ'}（C-2 VIPパス型）。${state.firstPlayer === HUMAN ? 'あなたが先攻' : 'CPUが先攻'}。` });
+  s.lines.push({ kind: 'info', text: `対戦開始：あなた（${pDeck.label}） vs CPU・${driver === 'beta' ? 'ベータ' : 'アルファ'}（${CPU_DECK_LABEL}）${playerDeck === 'c2' ? '。ミラーマッチ' : ''}。${state.firstPlayer === HUMAN ? 'あなたが先攻' : 'CPUが先攻'}。` });
   advance(s);
   return s;
 }
@@ -97,7 +108,7 @@ export function currentView(s) {
   const over = state.phase === 'over';
   const yourTurn = !over && seatToAct(state) === HUMAN;
   return {
-    gameId: s.id, driver: s.driver,
+    gameId: s.id, driver: s.driver, playerDeck: s.playerDeck,
     phase: state.phase, turn: state.turnCount, current: state.current,
     firstPlayer: state.firstPlayer,
     yourTurn, pendingKind: state.pending ? state.pending.kind : null,

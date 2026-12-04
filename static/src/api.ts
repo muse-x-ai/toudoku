@@ -64,8 +64,16 @@ export const api = {
     return buildMeta();
   },
 
-  async start_game(args: { driver: "alpha" | "beta"; order: "first" | "second" }) {
-    const payload = startGame({ driver: args.driver, order: args.order });
+  async start_game(args: {
+    driver: "alpha" | "beta";
+    order: "first" | "second";
+    playerDeck: "c1" | "c2";
+  }) {
+    const payload = startGame({
+      driver: args.driver,
+      order: args.order,
+      playerDeck: args.playerDeck,
+    });
     return { ...payload, meta: buildMeta() };
   },
 

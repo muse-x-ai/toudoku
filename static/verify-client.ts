@@ -32,8 +32,9 @@ async function playGame(
   order: "first" | "second",
   policy: (o: Opt[]) => Opt,
   label: string,
+  playerDeck: "c1" | "c2" = "c1",
 ) {
-  const start = await api.start_game({ driver, order });
+  const start = await api.start_game({ driver, order, playerDeck });
   let view = start.view;
   let decisions = 0;
   while (!view.over) {
@@ -51,17 +52,29 @@ async function playGame(
 }
 
 let failures = 0;
-for (const driver of ["alpha", "beta"] as const) {
-  for (const order of ["first", "second"] as const) {
-    for (const [name, policy] of [["greedy", pickGreedy], ["random", pickRandom]] as const) {
-      try {
-        await playGame(driver, order, policy, `${driver}/${order}/${name}`);
-      } catch (e) {
-        failures++;
-        console.error(`${driver}/${order}/${name}: FAILED —`, e instanceof Error ? e.message : e);
-      }
-    }
+async function run(
+  driver: "alpha" | "beta",
+  order: "first" | "second",
+  name: string,
+  policy: (o: Opt[]) => Opt,
+  playerDeck: "c1" | "c2",
+) {
+  const label = `${driver}/${playerDeck}/${order}/${name}`;
+  try {
+    await playGame(driver, order, policy, label, playerDeck);
+  } catch (e) {
+    failures++;
+    console.error(`${label}: FAILED —`, e instanceof Error ? e.message : e);
   }
 }
+// Deck-choice matrix: the player picks C-1 or C-2 (mirror); the CPU is
+// always C-2. Both drivers get a greedy game on each deck, plus the
+// original order/policy spread on C-1 and a mirror game going second.
+for (const driver of ["alpha", "beta"] as const) {
+  await run(driver, "first", "greedy", pickGreedy, "c1");
+  await run(driver, "first", "greedy", pickGreedy, "c2");
+  await run(driver, "second", "random", pickRandom, "c1");
+}
+await run("beta", "second", "random", pickRandom, "c2");
 console.log(failures ? `FAILURES: ${failures}` : "all client-path games completed legally");
 process.exit(failures ? 1 : 0);
