@@ -36,7 +36,7 @@
 // 事実の数え方 (場にいる/手札にある/届いている) であって、
 // 重みではない。
 
-import { legalOptions, observe, unitsFromEnergyDefs } from './engine.mjs';
+import { legalOptions, observe, unitsFromEnergyDefs, evalCondition, benchLimit } from './engine.mjs';
 import { CARD_DEFS } from './cards.mjs';
 import { translateBoard, openingRoles } from './harness.mjs';
 
@@ -252,6 +252,164 @@ export function readZones(obs, totals, roles) {
 }
 
 // ============================================================
+// 手札の使い道の申告 (2026-12-05、ベータ型ループ サイクル7で
+// 名づけた) — 手札のカードは1枚ずつ、自分の「これからの
+// 使い道」を申告する。コストの取り (ハイパーボール等のコストに
+// どのカードを払うか) で、ベータには申告が無かった: サイクル4の
+// 分類で「手札のどのカードが、もう要らないか」は、この語彙が
+// 無いと宣言できないと切り分けていた (語彙の欠けとして記録)。
+//
+// 申告は2つの段:
+//   - もう使えない (dead): その対戦では二度と使えないことが、
+//     カード自身の印刷と盤面の事実から言えるもの。
+//   - 今は使えない (notNow): この瞬間は出せないが、盤面が
+//     変われば使い道が戻るもの。
+// 根拠はカードの印刷とエンジン自身の読みに合わせる (サイクル2の
+// キバナと同じ作法)。言えないものは申告しない (「使える」とも
+// 言わない — 申告が無いカードは、使い道を問い直す対象として
+// 残る)。
+// ============================================================
+
+export const HAND_USE_DECLARATIONS = [
+  {
+    id: 'vipAfterFirstTurn',
+    grade: 'dead',
+    label: 'バトルVIPパスは最初の自分の番にしか使えない',
+    applies(def, ctx) {
+      if (def !== 'battle-vip-pass') return null;
+      // 印刷「このカードは、最初の自分の番にしか使えない」。
+      // エンジン自身の読みも turnsTaken !== 1 では出せない。
+      if (ctx.state.players[ctx.seat].turnsTaken < 2) return null;
+      return '最初の自分の番は終わっている';
+    },
+  },
+  {
+    id: 'evolutionNoFuture',
+    grade: 'dead',
+    label: '進化先は、進化元がどこにも残っていない',
+    applies(def, ctx) {
+      const d = CARD_DEFS.get(def);
+      if (!d?.evolvesFrom) return null;
+      const preDef = nameToDef.get(d.evolvesFrom);
+      if (!preDef) return null;
+      if (ctx.field.some(pv => pv.def === preDef)) return null;
+      if (ctx.zones.hand.has(preDef)) return null;
+      if (ctx.zones.trash.has(preDef)) return null;
+      if ((ctx.zones.deck.unseen.get(preDef) || 0) > 0) return null;
+      return `進化元の${d.evolvesFrom}が、場・手札・トラッシュ・山札とサイドの未見のどこにもいない`;
+    },
+  },
+  {
+    id: 'evolutionNotNow',
+    grade: 'notNow',
+    label: '進化先は、今は進化できる進化元が場にいない',
+    applies(def, ctx) {
+      const d = CARD_DEFS.get(def);
+      if (!d?.evolvesFrom) return null;
+      const preDef = nameToDef.get(d.evolvesFrom);
+      if (!preDef) return null;
+      const turn = ctx.state.turnCount;
+      const canEvolve = ctx.field.some(pv => pv.def === preDef
+        && pv.enteredTurn < turn && (pv.evolvedTurn ?? -1) < turn);
+      if (canEvolve) return null;
+      return ctx.field.some(pv => pv.def === preDef)
+        ? `進化元の${d.evolvesFrom}は場にいるが、このターンはまだ進化できない`
+        : `進化元の${d.evolvesFrom}が場にいない`;
+    },
+  },
+  {
+    id: 'sameStadiumInPlay',
+    grade: 'notNow',
+    label: '同じ名前のスタジアムが既に出ている',
+    applies(def, ctx) {
+      if (CARD_DEFS.get(def)?.kind !== 'stadium') return null;
+      // エンジン自身の読み: 同じ名前のスタジアムは出せない。
+      if (!ctx.obs.stadium || ctx.obs.stadium.def !== def) return null;
+      return '同じ名前のスタジアムが出ている間は出せない';
+    },
+  },
+  {
+    id: 'seekerNoTargetInTrash',
+    grade: 'notNow',
+    label: 'バトルサーチャーは、トラッシュにサポートが無いと使えない',
+    applies(def, ctx) {
+      if (def !== 'vs-seeker') return null;
+      // 定義の playableWhen: トラッシュにサポートがあること。
+      if (ctx.zones.trash.defs.some(x => CARD_DEFS.get(x)?.kind === 'supporter')) return null;
+      return 'トラッシュにサポートが無い';
+    },
+  },
+  {
+    id: 'rodNoTargetInTrash',
+    grade: 'notNow',
+    label: 'すごいつりざおは、トラッシュに戻せるカードが無いと使えない',
+    applies(def, ctx) {
+      if (def !== 'super-rod') return null;
+      // 定義の requires: トラッシュにポケモンか基本エネルギーがあること。
+      if (ctx.zones.trash.defs.some(x => {
+        const k = CARD_DEFS.get(x)?.kind;
+        return k === 'pokemon' || k === 'basicEnergy';
+      })) return null;
+      return 'トラッシュにポケモンも基本エネルギーも無い';
+    },
+  },
+  {
+    id: 'benchFullBasic',
+    grade: 'notNow',
+    label: 'たねポケモンは、ベンチに空きが無いと出せない',
+    applies(def, ctx) {
+      const d = CARD_DEFS.get(def);
+      if (!d || d.kind !== 'pokemon' || d.stage !== 'basic') return null;
+      if (ctx.state.players[ctx.seat].bench.length < benchLimit(ctx.state, ctx.seat)) return null;
+      return 'ベンチに空きが無い';
+    },
+  },
+  {
+    id: 'toolNoTarget',
+    grade: 'notNow',
+    label: 'どうぐは、つけられるポケモンがいないと使えない',
+    applies(def, ctx) {
+      if (CARD_DEFS.get(def)?.kind !== 'tool') return null;
+      if (!ctx.field.length || ctx.field.some(pv => !pv.tool)) return null;
+      return '場のポケモン全員が既にどうぐを持っている';
+    },
+  },
+];
+
+// カード1枚について、使い道の申告を聞く。
+export function declareHandUse(obs, zones, state, seat, card) {
+  const field = [obs.self.active, ...obs.self.bench].filter(Boolean);
+  const ctx = { obs, zones, state, seat, field };
+  for (const entry of HAND_USE_DECLARATIONS) {
+    const ground = entry.applies(card.def, ctx);
+    if (ground) return { grade: entry.grade, entry: entry.id, ground };
+  }
+  return null;
+}
+
+// 手札のカードそれぞれについて、使い道の申告を集める。
+// 戻り値: Map<カードの実体id, { grade, entry, ground }>
+// 申告が無いカードは map に入らない。
+export function declareHandUses(obs, zones, state, seat) {
+  const out = new Map();
+  for (const c of obs.self.hand) {
+    const u = declareHandUse(obs, zones, state, seat, c);
+    if (u) out.set(c.inst, u);
+  }
+  return out;
+}
+
+// 手札の外にある候補のカード (トラッシュから戻す取りの候補
+// など) が、手札に来たとしたときの使い道の申告を聞く
+// (2026-12-05、ベータ型ループ サイクル9)。候補を手札の一員に
+// 加えた観測で聞く — 進化元の不在のような申告は「取った後の
+// 世界」で言えるかどうかが本体だから。
+export function declareCandidateUse(obs, totals, state, seat, roles, card) {
+  const obs2 = { ...obs, self: { ...obs.self, hand: [...obs.self.hand, card] } };
+  return declareHandUse(obs2, readZones(obs2, totals, roles), state, seat, card);
+}
+
+// ============================================================
 // 鎖の宣言 — 「技が打てるレジドラゴ」までの連なり (データ)
 // 並びは手前から: 体がいる → 進化している → 借り先がある →
 // エネルギーが届いている。全部が成り立てば、技が打てる
@@ -428,7 +586,146 @@ export const SUPPLY_CHAIN = {
           return !!target && !!ctx.obs.self.active && target.inst === ctx.obs.self.active.inst
             && REGI_LINE.has(target.def);
         }
+        if (o.kind === 'akamatsuToHand') {
+          // アカマツの割り当て (2026-12-05、ベータ型ループの
+          // サイクル6で名づけた): 選んだ2枚のうち、手札へ行く
+          // 1枚を決める手。もう1枚はそのままポケモンにつくので、
+          // つく側が先のレジドラゴの足りない枠を埋める割り当ては
+          // このつながりを進める。手札へ行く側が埋める場合は、
+          // 手貼り権が残っているときだけ進める (手札に来ても、
+          // このターンに届けられなければ進んだことにならない)。
+          if (!lead || !def || !ctx.state) return false;
+          const found = ctx.pending?.found || [];
+          const other = found.find(c => c !== o.card);
+          const otherDef = other != null ? ctx.state.cards[other]?.def : null;
+          const covers = (d) => !!d && coveredSlots([...lead.pv.energies, d]) > coveredSlots(lead.pv.energies);
+          if (covers(otherDef)) return true;
+          return covers(def) && ctx.tr.player.attach === 'can';
+        }
         if (o.kind === 'selectPick') {
+          // アカマツ自身の取り (サイクル6で名づけた): アカマツの
+          // 効果で山札から取る基本エネルギーは、1枚がそのまま
+          // ポケモンにつき、もう1枚が手札に来る。先のレジドラゴの
+          // 足りない枠を埋める取りはこのつながりを進める。
+          // 埋める取りが既に選ばれている場合は、この取りは手札の
+          // 側になるので、手貼り権が残っていることが条件。
+          if (ctx.pending?.purpose === 'akamatsuSearch') {
+            if (!lead || !def) return false;
+            if (coveredSlots([...lead.pv.energies, def]) <= coveredSlots(lead.pv.energies)) return false;
+            const chosenDefs = (ctx.pending.chosen || [])
+              .map(c => ctx.state?.cards[c]?.def).filter(Boolean);
+            const alreadyCovering = chosenDefs.some(d =>
+              coveredSlots([...lead.pv.energies, d]) > coveredSlots(lead.pv.energies));
+            if (!alreadyCovering) return true;
+            return ctx.tr.player.attach === 'can';
+          }
+          // 山札から取る選び (2026-12-05、ベータ型ループの
+          // サイクル1で名づけた): 一番手前の欠けがエネルギーの
+          // 場面で、山札から取る選びに出ているエネルギーが、
+          // 先のレジドラゴの足りない枠を埋めるものなら、その
+          // 取りはこのつながりを進める。体の取り・進化の取りが
+          // 「手札に届く」ことを一段と数えるのと同じ作法で、
+          // 手貼り権が残っていることが条件 (手札に来ても、
+          // このターンに届けられなければ進んだことにならない)。
+          // セマンティックログの数え上げでは、この場面の沈黙が
+          // 185件あり、鎖は全件で何も言わなかった (RESULTS.md
+          // のベータ型ループの節)。
+          if (ctx.pending?.purpose === 'searchDeck') {
+            if (!lead || !def) return false;
+            const k = CARD_DEFS.get(def)?.kind;
+            if (k === 'basicEnergy' || k === 'specialEnergy') {
+              // 直接届く取り (サイクル1で名づけた分)。
+              if (ctx.tr.player.attach !== 'can') return false;
+              return coveredSlots([...lead.pv.energies, def]) > coveredSlots(lead.pv.energies);
+            }
+            // 経由で届く取り (2026-12-05、ベータ型ループの
+            // サイクル2で名づけた): 取り自体はエネルギーでは
+            // ないが、そのカード自身の働きで、このターンのうちに
+            // エネルギーが先のレジドラゴへ届く取り。行き先が
+            // トラッシュの取りは、このターンには運べないので
+            // 進めない。数え上げ (サイクル2) では、直接届く取りが
+            // 無い沈黙場面152件のうち、経由が実際にあったのは
+            // 36件 (アカマツ8、キバナ2、リーフィアV27、重なり
+            // あり)。残りは探す範囲に届く道そのものが無かった。
+            const dest = ctx.pending.dest || 'hand';
+            if (dest !== 'hand' && dest !== 'bench') return false;
+            // アカマツ: 自分の効果で山札から基本エネルギーを
+            // 取り、1枚はそのままポケモンにつく (手貼り権は
+            // 要らない)。サポート権が残っていて、先のレジドラゴ
+            // の足りない枠を埋める基本エネルギーが山札に残って
+            // いる可能性があるなら進める。
+            if (def === 'akamatsu') {
+              if (ctx.tr.player.supporter !== 'can') return false;
+              return [...ctx.zones.deck.unseen.keys()].some(d =>
+                CARD_DEFS.get(d)?.kind === 'basicEnergy'
+                && coveredSlots([...lead.pv.energies, d]) > coveredSlots(lead.pv.energies));
+            }
+            // キバナ: 使える条件はエンジン自身の読みに合わせる
+            // (前の相手の番に自分のポケモンがきぜつしたこと)。
+            // トラッシュに基本エネルギーが要る。届き方は2つ:
+            // トラッシュの基本エネルギーを先のレジドラゴに
+            // つける道と、山札から届くエネルギーを取って手貼り
+            // する道 (こちらは手貼り権が要る)。
+            if (def === 'raihan') {
+              if (ctx.tr.player.supporter !== 'can') return false;
+              if (!ctx.zones.trash.basicEnergies.length) return false;
+              const cond = CARD_DEFS.get('raihan')?.playableWhen?.fx;
+              if (!cond || !ctx.state || !evalCondition(ctx.state, ctx.seat, cond)) return false;
+              const trashRoute = ctx.zones.trash.basicEnergies.some(d =>
+                coveredSlots([...lead.pv.energies, d]) > coveredSlots(lead.pv.energies));
+              if (trashRoute) return true;
+              if (ctx.tr.player.attach !== 'can') return false;
+              return [...ctx.zones.deck.unseen.keys()].some(d => {
+                const kk = CARD_DEFS.get(d)?.kind;
+                return (kk === 'basicEnergy' || kk === 'specialEnergy')
+                  && coveredSlots([...lead.pv.energies, d]) > coveredSlots(lead.pv.energies);
+              });
+            }
+            // リーフィアV: 特性りょくかさいぼうで、山札から
+            // 草エネルギーを先のレジドラゴにつけられる (使えば
+            // 番は終わるが、このターンのうちに届く)。草の枠が
+            // 足りず、場にリーフィアVがおらず、手札に取る場合は
+            // ベンチに空きがあるなら進める。
+            if (def === 'leafeon-v') {
+              if (coveredSlots([...lead.pv.energies, 'basic-grass-energy']) <= coveredSlots(lead.pv.energies)) return false;
+              if (ctx.field.some(pv => pv.def === 'leafeon-v')) return false;
+              if (dest === 'hand' && ctx.state
+                && ctx.state.players[ctx.seat].bench.length >= benchLimit(ctx.state, ctx.seat)) return false;
+              return true;
+            }
+            // タプ・レレGX (経由の経由、2026-12-05、ベータ型
+            // ループのサイクル5で名づけた): 特性ワンダータッチで
+            // 山札からサポートを手札に加え、そのサポートの働きで
+            // エネルギーが届く取り。条件: 行き先は手札 (手札から
+            // ベンチに出して特性を使う)、ベンチに空きがある、
+            // サポート権が残っている、そして届くサポート
+            // (アカマツ/キバナ) が山札に残っている可能性がある。
+            // 届き方の判定は、アカマツ/キバナ自身の取りの条件を
+            // 「山札に残っている可能性」に読み替えて使う。
+            if (def === 'tapu-lele-gx') {
+              if (dest !== 'hand') return false;
+              if (ctx.tr.player.supporter !== 'can') return false;
+              if (!ctx.state) return false;
+              if (ctx.state.players[ctx.seat].bench.length >= benchLimit(ctx.state, ctx.seat)) return false;
+              const unseen = ctx.zones.deck.unseen;
+              const coveringInDeck = (kinds) => [...unseen.keys()].some(d =>
+                kinds.includes(CARD_DEFS.get(d)?.kind)
+                && coveredSlots([...lead.pv.energies, d]) > coveredSlots(lead.pv.energies));
+              if (unseen.has('akamatsu') && coveringInDeck(['basicEnergy'])) return true;
+              if (unseen.has('raihan') && ctx.zones.trash.basicEnergies.length) {
+                const cond = CARD_DEFS.get('raihan')?.playableWhen?.fx;
+                if (cond && evalCondition(ctx.state, ctx.seat, cond)) {
+                  const trashRoute = ctx.zones.trash.basicEnergies.some(d =>
+                    coveredSlots([...lead.pv.energies, d]) > coveredSlots(lead.pv.energies));
+                  if (trashRoute) return true;
+                  if (ctx.tr.player.attach === 'can'
+                    && coveringInDeck(['basicEnergy', 'specialEnergy'])) return true;
+                }
+              }
+              return false;
+            }
+            return false;
+          }
           // つける先の取り: レジドラゴを選ぶ手。
           if (ctx.pending?.purpose === 'attachTarget') {
             const target = ctx.field.find(pv => pv.inst === o.poke);
@@ -458,6 +755,7 @@ export function readChain(state, seat, roles, totals) {
   const field = [obs.self.active, ...obs.self.bench].filter(Boolean);
   const ctx = {
     obs, tr, zones, roles, field,
+    state, seat,
     options: legalOptions(state),
     pending: state.pending || null,
     defOfOption: (o) => {
@@ -500,7 +798,7 @@ export function tupleAdvanced(before, after) {
 export function traceChain(state, seat, roles, totals) {
   const reading = readChain(state, seat, roles, totals);
   const options = reading.ctx.options;
-  if (!reading.front) return { ...reading, moves: [], alsoAdvance: {} };
+  if (!reading.front) return { ...reading, moves: [], alsoAdvance: {}, laterMoves: [], laterLink: null };
   const frontLink = reading.front.link;
   const moves = options.filter(o => frontLink.advances(o, reading.ctx));
   // 参考: 手前のつながりは進められなくても、後ろのつながりを
@@ -511,7 +809,25 @@ export function traceChain(state, seat, roles, totals) {
     const ms = options.filter(o => l.link.advances(o, reading.ctx));
     if (ms.length) alsoAdvance[l.link.id] = ms.length;
   }
-  return { ...reading, moves, alsoAdvance };
+  // 次の欠けへの答え (2026-12-05、ベータ型ループ サイクル8で
+  // 名づけた): 一番手前に届く手が今の合法手に無いとき、鎖は
+  // 後ろのつながりで最初に届くものへの手も申告する。探す取り
+  // のように「1枚を選んで取る」判断では、一番手前に届かなく
+  // ても次の欠けに届く取りが意味を持つ — サイクル8の分類で、
+  // 一番手前に届かない探す取り173場面のうち25場面に次の欠け
+  // への取りがあり、ベータがそれを取っていたのは1場面だけ
+  // だった。ドライバーがこの答えを辿るのは探す取りの場面
+  // だけ (他の判断では一番手前の規律が優先し、この申告は
+  // 記録に残るだけ)。
+  let laterMoves = [], laterLink = null;
+  if (!moves.length) {
+    for (const l of reading.links) {
+      if (l.link === frontLink || l.met) continue;
+      const ms = options.filter(o => l.link.advances(o, reading.ctx));
+      if (ms.length) { laterMoves = ms; laterLink = l.link.id; break; }
+    }
+  }
+  return { ...reading, moves, alsoAdvance, laterMoves, laterLink };
 }
 
 export { openingRoles };

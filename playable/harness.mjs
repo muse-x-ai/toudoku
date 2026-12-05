@@ -5,8 +5,8 @@ import { CARD_DEFS } from './cards.mjs';
 import { checkInvariants } from './invariants.mjs';
 import { replayLog, diffProjections } from './replay.mjs';
 import { rngNext, shuffleInPlace } from './rng.mjs';
-import { traceEnergyScore, OPENING_SHAPE, GAME_SHAPE, OPPONENT_READING, ITEM_LOCK } from './relations.mjs';
-import { traceChain, deckTotalsFor } from './chain-prototype.mjs';
+import { traceEnergyScore, OPENING_SHAPE, GAME_SHAPE, OPPONENT_READING, ITEM_LOCK, traceDeclaredPlace, traceDeclaredPlaces, ATTACKER_STANDING, SETUP_LEAD, DASH_PRESENCE, STADIUM_FACING, RANGER_USE } from './relations.mjs';
+import { traceChain, deckTotalsFor, readZones, declareHandUses, declareCandidateUse } from './chain-prototype.mjs';
 const deckJson = {"cards":{"akamatsu":1,"basic-fire-energy":2,"basic-grass-energy":3,"battle-compressor":1,"budew":1,"carmine":1,"counter-catcher":2,"crobat-v":1,"dedenne-gx":2,"dialga-gx":1,"double-dragon-energy":4,"dragapult-ex":1,"guzma":2,"hisuian-heavy-ball":1,"iono":1,"koraidon-ex":1,"kyurem":1,"latias-ex":1,"marshadow":1,"megaton-blower":1,"muscle-band":2,"mysterious-treasure":4,"noivern-ex":1,"oricorio-gx":1,"path-to-the-peak":1,"professor-sycamore":2,"quick-ball":4,"raihan":2,"regidrago-v":4,"regidrago-vstar":3,"stormy-mountains":1,"sudowoodo":1,"tapu-lele-gx":1,"ultra-ball":1,"vs-seeker":3},"name":"レジドラゴVSTAR(ツワブキ杯2025-10 TOP4 / コライドンex型・仮確定リスト)"};
 
 export function randomAgent(rng) {
@@ -4517,9 +4517,9 @@ export function basePolicyAgent(variant = {}) {
 
 // Roles for the declared shape, derived once from my own deck
 // list (a player knows their own 60 cards): whether the deck
-// carries ラティアスex, which basics are walls (see the
-// definition in src/relations.mjs), and which Dragons are
-// supply bodies (技の供給役).
+// carries ラティアスex, which basics can take the front seat
+// (see the definition in src/relations.mjs), and which Dragons
+// are supply bodies (技の供給役).
 export function openingRoles(totals) {
   const keys = totals instanceof Map ? [...totals.keys()] : Object.keys(totals);
   const has = (d) => (totals instanceof Map ? totals.has(d) : d in totals);
@@ -4527,7 +4527,12 @@ export function openingRoles(totals) {
     const d = CARD_DEFS.get(def);
     return !!d && d.kind === 'pokemon' && d.type === 'dragon' && !BASE_REGI_DEFS.has(def);
   };
-  const walls = new Set(keys.filter((def) => {
+  // 前の席に入る体: 「壁」という性質で集めるのではない。
+  // レジドラゴの居場所は育つ間ベンチだという優先と、供給役の
+  // 居場所はトラッシュだという申告で、前に来ない体を除いた
+  // 残り (サイド1枚のたね) が、前の席に入る体になる
+  // (2026-12-05、ベータ型ループ サイクル12で書き直した)。
+  const frontBodies = new Set(keys.filter((def) => {
     const d = CARD_DEFS.get(def);
     return !!d && d.kind === 'pokemon' && d.stage === 'basic' && (d.prizes ?? 1) === 1
       && !BASE_REGI_DEFS.has(def) && !isSupply(def);
@@ -4541,7 +4546,33 @@ export function openingRoles(totals) {
   // those readings fall back to presence.
   const totalsMap = totals instanceof Map ? new Map(totals)
     : new Map(Object.entries(totals || {}).map(([k, v]) => [k, Number(v) || 0]));
-  return { hasLatias: has('latias-ex'), walls, isSupply, totals: totalsMap };
+  // 自分のデッキのエネルギー構成 (公開の事実): 基本
+  // エネルギーのタイプと、ダブルドラゴンエネルギーの有無。
+  // ATTACKER_STANDING の「払える見込み」の導出に使う。
+  const basicEnergyTypes = new Set();
+  for (const def of totalsMap.keys()) {
+    const d = CARD_DEFS.get(def);
+    if (d && d.kind === 'basicEnergy') basicEnergyTypes.add(d.type);
+  }
+  const hasDoubleDragon = totalsMap.has('double-dragon-energy');
+  const canEverPay = (def, atk) => {
+    if (!atk || !Array.isArray(atk.cost) || !atk.cost.length) return true;
+    const d = CARD_DEFS.get(def);
+    const wildcard = !!d && d.type === 'dragon' && hasDoubleDragon;
+    return atk.cost.every(t => t === 'colorless' || basicEnergyTypes.has(t) || wildcard);
+  };
+  const isLine = (def) => BASE_REGI_DEFS.has(def);
+  const isVisit = (def) => {
+    const d = CARD_DEFS.get(def);
+    return !!d && (d.abilities || []).some(a => a.trigger === 'fx:trigger.onPlayToBenchFromHand');
+  };
+  const isFieldAttacker = (def) => {
+    const d = CARD_DEFS.get(def);
+    if (!d || d.kind !== 'pokemon' || d.stage !== 'basic' || isVisit(def)) return false;
+    return (d.attacks || []).some(a => (a.damage || 0) >= ATTACKER_STANDING.printedDamageFloor
+      && Array.isArray(a.cost) && a.cost.length > 0 && canEverPay(def, a));
+  };
+  return { hasLatias: has('latias-ex'), frontBodies, isSupply, totals: totalsMap, canEverPay, isLine, isVisit, isFieldAttacker };
 }
 
 const SHAPE_WEIGHT = Object.fromEntries(OPENING_SHAPE.items.map(i => [i.id, i.weight]));
@@ -4567,8 +4598,8 @@ function shapeProgress(pv) {
 // The distance from a board (observe() of my seat) to the
 // declared shape: per item, how much of its weight is still
 // missing. A piece in hand counts as half missing ("one move
-// away") — except the front spot, where a wall in hand is not
-// a wall in front. `present` is the board-only reading (the
+// away") — except the front spot, where a front-seat body in
+// hand is not a body in front. `present` is the board-only reading (the
 // item is fully there), for measuring how much of the shape
 // stands at a point in time.
 export function openingDistance(obs, roles) {
@@ -4600,7 +4631,7 @@ export function openingDistance(obs, roles) {
     present.front = !!act && shapePayable(act);
     missing.front = present.front ? 0 : W.front;
   } else if (!act) { present.front = false; missing.front = W.front; }
-  else if (roles.walls.has(act.def)) { present.front = true; missing.front = 0; }
+  else if (roles.frontBodies.has(act.def)) { present.front = true; missing.front = 0; }
   else if (!BASE_REGI_DEFS.has(act.def) && !roles.isSupply(act.def)) { present.front = false; missing.front = W.front / 2; }
   else { present.front = false; missing.front = W.front; }
   // レジドラゴVSTARが場にいる
@@ -4758,7 +4789,7 @@ export function shapePolicyAgent(variant = {}) {
 // The full-game form of Ken's direction (2026-12-02): every
 // Pokémon on the field declares what it can become — an
 // attacker that can fire its attack, a body that can retreat,
-// a wall — together with what is still missing (energy short
+// a body for the front seat — together with what is still missing (energy short
 // by N, evolution not yet, no borrow target in the trash).
 // Hand cards are read by which becoming they advance. An
 // option is priced only by how much it advances those
@@ -4818,7 +4849,13 @@ function regiAttackMissing(pv, ctx) {
   // VIA_SEARCH。辿り方は viaReachAnswers)。
   if (pv.def !== 'regidrago-vstar') m += (ctx.hand.includes('regidrago-vstar') || ctx.reachVstar) ? 0.175 : 0.35;
   const prog = costProgressFor(pv.energies, 'dragon', BECOME_RYUMU_COST);
-  m += 0.45 * (1 - prog / 3);
+  // エネルギーの欠け: 経由で1個届く見込みがある場面
+  // (VIA_SEARCH の エネルギー の答え。キバナの「つける」側、
+  // または手札に連れてきて手札からつける権利でつく形) では、
+  // 届いたところまでを進んだ分として数える。色の一致までは
+  // 数えない (宣言の ignores のとおり)。
+  const progEff = ctx.reachEnergy ? Math.min(3, prog + 1) : prog;
+  m += 0.45 * (1 - progEff / 3);
   // 借り先の欠け: 供給役が手札にあるか、経由で手札に
   // 届く／コンプレッサーでトラッシュへ置けるなら半分。
   if (!ctx.trashSupply) m += (ctx.handSupply || ctx.reachSupply) ? 0.10 : 0.20;
@@ -4826,15 +4863,21 @@ function regiAttackMissing(pv, ctx) {
 }
 
 // A non-Regidrago body counts as an attacker candidate only
-// through a printed attack of 150+ damage; its missing share
-// is the unpaid part of that attack's cost. Returns null when
-// the body has no such attack.
-function printedAttackMissing(pv) {
+// through a printed attack that meets the declared standing
+// conditions (src/relations.mjs ATTACKER_STANDING: printed
+// damage at the floor, a cost, and — when the caller passes
+// canPay, which only the driver's own deck composition can
+// ground — a prospect of ever paying that cost with energies
+// attachable to this body). Its missing share is the unpaid
+// part of that attack's cost. Returns null when the body has
+// no such attack.
+function printedAttackMissing(pv, canPay = null) {
   const d = CARD_DEFS.get(pv.def);
   if (!d || !d.attacks) return null;
   let best = null;
   for (const a of d.attacks) {
-    if ((a.damage || 0) < 150 || !Array.isArray(a.cost) || !a.cost.length) continue;
+    if ((a.damage || 0) < ATTACKER_STANDING.printedDamageFloor || !Array.isArray(a.cost) || !a.cost.length) continue;
+    if (canPay && !canPay(pv.def, a)) continue;
     const miss = 1 - costProgressFor(pv.energies, d.type, a.cost) / a.cost.length;
     if (best === null || miss < best) best = miss;
   }
@@ -4854,12 +4897,12 @@ function printedAttackMissing(pv) {
 // Dragon is in the trash or the hand yet (0.20). Printed
 // attackers lack only energy, so a draw reaches none of it.
 function attachStepShares(pv, ctx, handEnergies, regi) {
-  const missNow = regi ? regiAttackMissing(pv, ctx) : printedAttackMissing(pv);
+  const missNow = regi ? regiAttackMissing(pv, ctx) : printedAttackMissing(pv, ctx ? ctx.canPay : null);
   const out = {};
   if (missNow === null) return out;
   for (const e of handEnergies) {
     const pv2 = { def: pv.def, energies: [...pv.energies, e] };
-    const m2 = regi ? regiAttackMissing(pv2, ctx) : printedAttackMissing(pv2);
+    const m2 = regi ? regiAttackMissing(pv2, ctx) : printedAttackMissing(pv2, ctx ? ctx.canPay : null);
     if (m2 !== null && missNow - m2 > 1e-9) out[e] = missNow - m2;
   }
   return out;
@@ -4893,6 +4936,31 @@ function handEnergyDefs(hand) {
 // right only accrues missing while it reads 'spent' — a
 // right still in hand is not missing anything, and on the
 // opponent's turn the shape does not speak of rights.
+// 消せるワザの効果が場にあるか — エンジンの消去
+// (clearAttackEffects) が対象にする記録そのもので読む:
+// おたがいのプレイヤーのロック、ポケモンの盾・攻撃禁止の
+// うち、消去可能と記録されたもの。
+export function erasableEffectExists(state) {
+  for (const s of [0, 1]) {
+    const P = state.players[s];
+    if ((P.locks || []).some(l => l.erasable)) return true;
+    for (const pi of [P.active, ...P.bench]) {
+      if (pi == null) continue;
+      const pk = state.pokes[pi];
+      if ((pk.shield && pk.shield.erasable) || (pk.cantAttack && pk.cantAttack.erasable)) return true;
+    }
+  }
+  return false;
+}
+
+// おつかいダッシュをこの番に使ったか — エンジンが合法判定
+// に使う名前単位の記録 (プレイヤー自身の公開記録) から読む。
+// observe() はこの記録を出していない (RESULTS.md 別枠)。
+export function dashUsedNow(state, seat) {
+  const P = state && state.players && state.players[seat];
+  return !!(P && P.abilityNameUsed && P.abilityNameUsed[DASH_PRESENCE.ability] === state.turnCount);
+}
+
 function rightsMissing(ranked, rights, W) {
   let arW = 0, srTrace = 0;
   ranked.slice(0, 2).forEach((b, rank) => {
@@ -4901,11 +4969,29 @@ function rightsMissing(ranked, rights, W) {
     srTrace += rw * (b.drawShare || 0);
   });
   const srW = GAME_SHAPE.finisher.reachShare * srTrace;
+  // おつかいダッシュ権 (サイクル13): 欠けの向きは決め手の
+  // サポート権と逆で、権利が「まだ使える」間に欠けていて、
+  // 使うと消える (引いたカードの効果は手札の読みの側に
+  // 現れる)。バトル場にダッシュの体がいない読みでは権利
+  // 自体が立たない。辿り方は、引いて届く欠けをサポート権
+  // より広く読む: 進化・借り先 (drawShare) に加えて、引いた
+  // エネルギーを手貼りして届く分 (attachSteps の最大値) も
+  // 数える — ダッシュで引く2枚は、エネルギーの欠けにも
+  // 届くから (宣言は src/relations.mjs の DASH_PRESENCE)。
+  let dashTrace = 0;
+  ranked.slice(0, 2).forEach((b, rank) => {
+    const rw = rank === 0 ? W.attacker : W.nextAttacker;
+    const stepMax = Math.max(0, ...Object.values(b.attachSteps || {}));
+    dashTrace += rw * Math.max(b.drawShare || 0, stepMax);
+  });
+  const dashW = GAME_SHAPE.finisher.reachShare * dashTrace;
   return {
     attachRight: rights.attach === 'spent' ? arW : 0,
     supporterRight: (rights.digSupporters > 0 && rights.supporter === 'spent') ? srW : 0,
     attachRightPresent: rights.attach === 'can' && arW > 0,
     supporterRightPresent: rights.digSupporters > 0 && rights.supporter === 'can',
+    dashRight: rights.dash === 'can' ? dashW : 0,
+    dashRightPresent: rights.dash === 'spent',
   };
 }
 
@@ -5131,7 +5217,7 @@ export function itemLockMissing(reading) {
 // (使えるかどうかはエンジンの合法手が決める)。雪道の下では
 // レガシースターは世界のレンズで閉じる。
 export function viaReachAnswers(obs, roles) {
-  const none = { vstar: false, supply: false };
+  const none = { vstar: false, supply: false, energy: false };
   if (obs.current !== obs.you) return none;
   const self = obs.self;
   const hand = self.hand.map(c => c.def);
@@ -5178,7 +5264,17 @@ export function viaReachAnswers(obs, roles) {
     || (legacyLive && hand.includes('battle-compressor') && mayRemain('regidrago-vstar'));
   const supply = mayRemainSupply()
     && (kibanaRoute || hand.includes('battle-compressor'));
-  return { vstar, supply };
+  // エネルギーの欠けへの届き方 (2026-12-05、VIA_SEARCH の
+  // エネルギー の答え): キバナの経路が生きていれば、キバナ
+  // 自身の「つける」側でトラッシュの基本エネルギーが1枚
+  // そのターンに届く (kibanaRoute はトラッシュに基本
+  // エネルギーがあることを含む)。もう1本は、レガシー
+  // スターで基本エネルギーを手札に連れてきて、手札から
+  // つける権利が残っていればそのターンにつく形。
+  const energy = kibanaRoute
+    || (legacyLive && !self.energyAttached
+      && trashDefs.some(d => { const dd = CARD_DEFS.get(d); return dd && dd.kind === 'basicEnergy'; }));
+  return { vstar, supply, energy };
 }
 
 export function threatAgainst(pv, oppBeings, targetIsActive = false) {
@@ -5286,11 +5382,11 @@ export function becomingDistance(obs, roles) {
     present.front = !!act && cands.some(c => c.miss <= 0.001 && c.pv.inst === act.inst);
     missing.front = present.front ? 0 : W.front;
   } else if (!act) { present.front = false; missing.front = W.front; }
-  else if (roles.walls.has(act.def)) { present.front = true; missing.front = 0; }
+  else if (roles.frontBodies.has(act.def)) { present.front = true; missing.front = 0; }
   else if (!BASE_REGI_DEFS.has(act.def) && !roles.isSupply(act.def)) {
     // Mirror of the beings reader: a 2-prize body that is
-    // neither an attacker candidate nor a wall nor supply
-    // (a support being) in front is fully off-shape.
+    // neither an attacker candidate nor a front-seat body nor
+    // supply (a support being) in front is fully off-shape.
     const actDef = CARD_DEFS.get(act.def);
     const actIsCand = cands.some(c => c.pv.inst === act.inst);
     present.front = false;
@@ -5363,16 +5459,24 @@ export function becomingDistance(obs, roles) {
   missing.deckReserve = GAME_SHAPE.deckReserve.perCard
     * Math.max(0, GAME_SHAPE.deckReserve.floor - self.deckCount);
   present.deckReserve = self.deckCount > GAME_SHAPE.deckReserve.floor;
-  // プレイヤーの権利 (手貼り権・決め手に使えるサポート権)
+  // プレイヤーの権利 (手貼り権・決め手に使えるサポート権・
+  // おつかいダッシュ権。beings 側と同じ項目 — 読み替えの
+  // 照合がずれないよう両方に置く)
   const rights = rightsMissing(cands, {
     attach: live ? (self.energyAttached ? 'spent' : 'can') : 'notLive',
     supporter: live ? (self.supporterUsed ? 'spent' : 'can') : 'notLive',
     digSupporters: hand.filter(d => BASE_REFRESH_SUPPORTERS.has(d)).length,
+    dash: !live || !self.active
+      || !(CARD_DEFS.get(self.active.def)?.abilities || []).some(a => a.name === DASH_PRESENCE.ability)
+      ? 'notLive'
+      : (self.active.abilitiesUsed || []).includes(DASH_PRESENCE.ability) ? 'spent' : 'can',
   }, W);
   missing.attachRight = rights.attachRight;
   present.attachRight = rights.attachRightPresent;
   missing.supporterRight = rights.supporterRight;
   present.supporterRight = rights.supporterRightPresent;
+  missing.dashRight = rights.dashRight;
+  present.dashRight = rights.dashRightPresent;
   const total = Object.values(missing).reduce((a, b) => a + b, 0);
   return { total, missing, present };
 }
@@ -5421,7 +5525,7 @@ export function becomingDistance(obs, roles) {
 // nearest, and every reader re-asks it. So beings carry
 // no boolean marks: a thing's state is its kind, a
 // relation is a connection, a fact about a place lives on
-// the place side. (The deck-role relations — wall, supply
+// the place side. (The deck-role relations — front seat, supply
 // — live in the roles dictionary and are read here, in
 // the translation, when a kind or a place synthesis needs
 // them; they are not copied onto beings.)
@@ -5441,7 +5545,7 @@ export function becomingDistance(obs, roles) {
 // the cross-check can hold the two readers against each
 // other on real positions.
 
-export function translateBoard(obs, roles) {
+export function translateBoard(obs, roles, opts = {}) {
   const self = obs.self;
   const hand = self.hand.map(c => c.def);
   const trashDefs = self.trash.map(c => c.def);
@@ -5452,6 +5556,14 @@ export function translateBoard(obs, roles) {
     handSupply: hand.some(d => roles.isSupply(d)),
     reachVstar: reach.vstar,
     reachSupply: reach.supply,
+    // エネルギーの欠けへの届き方 (VIA_SEARCH)。opts.viaEnergy
+    // === false で届き方を数えない読みに戻る (測り分け用)。
+    reachEnergy: opts.viaEnergy === false ? false : reach.energy,
+    // 攻撃手の立つ条件 (ATTACKER_STANDING): 自分のデッキの
+    // 構成から導いた「払える見込み」。opts.payableCandidate
+    // === false で条件を課さない読みに戻る (測り分け用)。
+    canPay: (opts.payableCandidate === false || !roles.canEverPay)
+      ? null : (def, atk) => roles.canEverPay(def, atk),
   };
   const live = obs.current === obs.you;
   const handEnergies = handEnergyDefs(hand);
@@ -5465,7 +5577,7 @@ export function translateBoard(obs, roles) {
   // shape of what is missing. regi = the Regidrago line
   // (りゅうむそう reading); otherwise a printed attacker.
   function attackerBeing(pv, regi) {
-    const miss = regi ? regiAttackMissing(pv, ctx) : printedAttackMissing(pv);
+    const miss = regi ? regiAttackMissing(pv, ctx) : printedAttackMissing(pv, ctx.canPay);
     if (miss === null) return null;
     const lacks = [];
     let lackKinds = 0, oneStep = true;
@@ -5537,18 +5649,18 @@ export function translateBoard(obs, roles) {
     let being;
     if (BASE_REGI_DEFS.has(pv.def)) {
       being = attackerBeing(pv, true);
-    } else if (printedAttackMissing(pv) !== null) {
+    } else if (printedAttackMissing(pv, ctx.canPay) !== null) {
       being = attackerBeing(pv, false);
-    } else if (roles.walls.has(pv.def)) {
+    } else if (roles.frontBodies && roles.frontBodies.has(pv.def)) {
       const can = retreat.state === 'can';
       const spent = retreat.state === 'spent';
       being = {
-        kind: can ? 'wallFree' : 'wallStuck',
-        label: can ? '逃げられる壁' : '逃げられない壁',
+        kind: can ? 'frontFree' : 'frontStuck',
+        label: can ? '逃げられる前の席の体' : '逃げられない前の席の体',
         attackMissing: null,
         lacks: can ? [] : spent ? [{ what: 'にげる権利', detail: 'このターンはもうにげた' }]
           : [{ what: 'にげるエネルギー', count: retreat.short }],
-        next: can || spent ? [] : ['wallFree'],
+        next: can || spent ? [] : ['frontFree'],
       };
     } else if (roles.isSupply(pv.def)) {
       being = { kind: 'supplyOut', label: '場に出た供給役', attackMissing: null, lacks: [], next: [] };
@@ -5560,6 +5672,9 @@ export function translateBoard(obs, roles) {
       hp: pv.hp, remain: pv.hp - pv.damage,
       prizes: d ? (d.prizes ?? 1) : 1,
       abilitiesUsed: pv.abilitiesUsed || [],
+      // 居場所の申告のうち「訪れる体」かどうか (PLACES の
+      // visitOnPlay)。居残りのコストの読みが使う。
+      visit: roles.isVisit ? roles.isVisit(pv.def) : false,
       retreat,
       ...being,
     };
@@ -5582,14 +5697,14 @@ export function translateBoard(obs, roles) {
   }
   // バトル場の合成: what the Active spot's occupant IS as
   // a front, synthesized from the place × the being
-  // connected to it. The deck-role relations (wall, supply)
+  // connected to it. The deck-role relations (front seat, supply)
   // are read here, once, for this synthesis.
   const anyReady = beings.some(b => b.attackMissing !== null && b.attackMissing <= 0.001);
   let frontKind;
   if (anyReady) {
     frontKind = (activeBeing && activeBeing.attackMissing !== null && activeBeing.attackMissing <= 0.001) ? 'ready' : 'blocked';
   } else if (!activeBeing) frontKind = 'empty';
-  else if (roles.walls.has(activeBeing.def)) frontKind = 'wall';
+  else if (roles.frontBodies && roles.frontBodies.has(activeBeing.def)) frontKind = 'front';
   else if (roles.isSupply(activeBeing.def)
     || activeBeing.kind === 'readyRegi' || activeBeing.kind === 'oneAwayRegi' || activeBeing.kind === 'growingRegi') frontKind = 'line';
   else if (activeBeing.kind === 'support' && activeBeing.prizes >= 2) frontKind = 'heavy';
@@ -5616,7 +5731,7 @@ export function translateBoard(obs, roles) {
     },
     trash: { bestBorrow, bestBorrowParts: bestBorrowComposed.parts },
     opponentActive: (oa && oa.hp > 0)
-      ? { remainShare: (oa.hp - oa.damage) / oa.hp, damage: oa.damage, hp: oa.hp }
+      ? { inst: oa.inst, remainShare: (oa.hp - oa.damage) / oa.hp, damage: oa.damage, hp: oa.hp }
       : null,
     // 相手の存在の並びと、見えていない部分の答え。
     opponent,
@@ -5643,6 +5758,24 @@ export function translateBoard(obs, roles) {
       retreat: live ? (self.retreated ? 'spent' : 'can') : 'notLive',
       gx: self.gxUsed ? 'spent' : 'can',
       vstar: self.vstarUsed ? 'spent' : 'can',
+      // おつかいダッシュ権 (2026-12-05、ベータ型ループ
+      // サイクル13で名づけた。宣言は src/relations.mjs の
+      // DASH_PRESENCE): バトル場にその特性を持つ体がいる
+      // 間だけ立つ、自分の番に1回の権利。権利そのものは
+      // プレイヤーの状態として読む。
+      // 「この番に使ったか」は、名前単位の番1回制限の記録
+      // (エンジンが合法判定に使う、プレイヤー自身の公開
+      // 記録) から読む。observe() はこの記録を出していない
+      // (ポケモン単位の abilitiesUsed だけ) ので、状態を
+      // 持つ呼び出し側が opts.dashUsed で渡す。渡されなけ
+      // れば abilitiesUsed で代替する (ダッシュについては
+      // 常に空になる — RESULTS.md の別枠の記録を参照)。
+      dash: !live || !activeBeing
+        || !(CARD_DEFS.get(activeBeing.def)?.abilities || []).some(a => a.name === DASH_PRESENCE.ability)
+        ? 'notLive'
+        : (typeof (opts && opts.dashUsed) === 'boolean'
+          ? opts.dashUsed
+          : (activeBeing.abilitiesUsed || []).includes(DASH_PRESENCE.ability)) ? 'spent' : 'can',
     },
   };
 }
@@ -5651,7 +5784,7 @@ export function translateBoard(obs, roles) {
 // state, no card table, no cost matcher is touched here —
 // what a thing is has already been declared by the
 // translation above.
-export function becomingDistanceFromBeings(tr) {
+export function becomingDistanceFromBeings(tr, opts = {}) {
   const W = Object.fromEntries(GAME_SHAPE.items.map(i => [i.id, i.weight]));
   const missing = {}, present = {};
   const attackers = tr.beings.filter(b => b.attackMissing !== null)
@@ -5687,9 +5820,9 @@ export function becomingDistanceFromBeings(tr) {
   // beta run charged only half and such bodies camped in
   // the Active spot).
   const act = tr.places.active;
-  const FRONT_SHARE = { ready: 0, wall: 0, blocked: 1, empty: 1, line: 1, heavy: 1, other: 0.5 };
+  const FRONT_SHARE = { ready: 0, front: 0, blocked: 1, empty: 1, line: 1, heavy: 1, other: 0.5 };
   missing.front = W.front * FRONT_SHARE[tr.places.frontKind];
-  present.front = tr.places.frontKind === 'ready' || tr.places.frontKind === 'wall';
+  present.front = tr.places.frontKind === 'ready' || tr.places.frontKind === 'front';
   // バトル場のポケモンが動ける
   if (!act) { present.unstick = false; missing.unstick = W.unstick; }
   else if (act.attackMissing !== null && act.attackMissing <= 0.001) { present.unstick = true; missing.unstick = 0; }
@@ -5711,6 +5844,25 @@ export function becomingDistanceFromBeings(tr) {
     missing.oppProgress = W.oppProgress * tr.opponentActive.remainShare;
     present.oppProgress = tr.opponentActive.damage >= tr.opponentActive.hp;
   } else { missing.oppProgress = 0; present.oppProgress = false; }
+  // 相手のベンチが倒されるところまで迫っている (2026-12-05、
+  // ベータ型ループのサイクル3で名づけた): バトル場は上の
+  // oppProgress が読むが、ベンチの体の倒れ具合はどの項目も
+  // 読んでいなかった。そのためファントムダイブのダメカンの
+  // のせ先は、倒し切る置き方 (あと数個で倒れる先) も含めて
+  // 全部が同じ距離に評価され、配分の判断が沈黙していた
+  // (数え上げでは配分411判断中156件が沈黙。倒せる先があった
+  // 配分5件すべてで、ベータは無事な体に全てのせて気絶を
+  // 取り逃がしていた)。読み方: ベンチの体の中で一番倒れる
+  // のに近い体の残りHPを、ダメカン3回分 (180) の物差しで
+  // 読む。残り180以下で効き始め、残りが減るほど満ちる。
+  // 倒せばサイドに届くのは prize の項目が読む。
+  {
+    const bench = tr.opponent.beings.filter(b => !tr.opponentActive || b.inst !== tr.opponentActive.inst);
+    let progress = 0;
+    for (const b of bench) progress = Math.max(progress, Math.min(1, Math.max(0, (180 - b.remain) / 180)));
+    missing.oppBenchSetup = W.oppBenchSetup * (1 - progress);
+    present.oppBenchSetup = bench.some(b => b.remain <= 60);
+  }
   // 相手に倒されない形 (サイクルC): 対象と重みの付け方は
   // 読み替え側の宣言どおり (バトル場はそのまま、ベンチの
   // レジドラゴは半分)。各存在の「倒されうるか」は読み替え
@@ -5722,6 +5874,18 @@ export function becomingDistanceFromBeings(tr) {
     for (const b of tr.beings) {
       if (REGI_KINDS.has(b.kind) && (!act || b.inst !== act.inst)) {
         targets.push({ exposure: OPP_EXPOSURE.benchRegi, threat: b.threat });
+      }
+    }
+    // 訪れる体の居残り (PLACES の visitOnPlay、2026-12-05
+    // の棚卸し): 居残ることは引き受けたコストで、倒され
+    // うる場面ではベンチのレジドラゴと同じ半分の重みで
+    // 数える。opts.visitExposure === false で数えない読み
+    // に戻る (測り分け用)。
+    if (opts.visitExposure !== false) {
+      for (const b of tr.beings) {
+        if (b.visit && (!act || b.inst !== act.inst)) {
+          targets.push({ exposure: OPP_EXPOSURE.benchRegi, threat: b.threat });
+        }
       }
     }
     const share = threatenedShare(targets);
@@ -5755,20 +5919,24 @@ export function becomingDistanceFromBeings(tr) {
   missing.deckReserve = GAME_SHAPE.deckReserve.perCard
     * Math.max(0, GAME_SHAPE.deckReserve.floor - tr.deck);
   present.deckReserve = tr.deck > GAME_SHAPE.deckReserve.floor;
-  // プレイヤーの権利 (手貼り権・決め手に使えるサポート権)
+  // プレイヤーの権利 (手貼り権・決め手に使えるサポート権・
+  // おつかいダッシュ権)
   const rights = rightsMissing(attackers, {
     attach: tr.player.attach,
     supporter: tr.player.supporter,
     digSupporters: tr.hand.digSupporters,
+    dash: tr.player.dash,
   }, W);
   missing.attachRight = rights.attachRight;
   present.attachRight = rights.attachRightPresent;
   missing.supporterRight = rights.supporterRight;
   present.supporterRight = rights.supporterRightPresent;
+  missing.dashRight = rights.dashRight;
+  present.dashRight = rights.dashRightPresent;
   const total = [
     missing.attacker, missing.nextAttacker, missing.borrowDepth, missing.front,
-    missing.unstick, missing.prize, missing.oppProgress, missing.deckReserve,
-    missing.attachRight, missing.supporterRight, missing.threatened, missing.oppLocked,
+    missing.unstick, missing.prize, missing.oppProgress, missing.oppBenchSetup, missing.deckReserve,
+    missing.attachRight, missing.supporterRight, missing.dashRight, missing.threatened, missing.oppLocked,
     missing.oppItemLocked, missing.extraTurn, missing.vstarRight,
   ].reduce((a, b) => a + b, 0);
   return { total, missing, present };
@@ -5779,7 +5947,7 @@ export function becomingPolicyAgent(variant = {}) {
   const EPS = 1.5;
   const sampleRng = { a: (variant.seed ?? 246813579) | 0 };
   const roleCache = new Map(); // seat -> { ev, roles }
-  const stats = { decisions: 0, silent: 0, attackTies: 0, multiAttackTies: 0, exceptions: 0, chainDrove: 0, chainSpoke: 0 };
+  const stats = { decisions: 0, silent: 0, attackTies: 0, multiAttackTies: 0, exceptions: 0, chainDrove: 0, chainSpoke: 0, useDrove: 0, chainLaterDrove: 0, useAvoided: 0, leadDrove: 0 };
   // サイクルB (2026-12-02): 供給側の鎖をベータに繋ぐ。
   // 繋ぎ方の形: 判断のたびに、まず鎖 (src/chain-prototype.mjs の
   // SUPPLY_CHAIN) を今の場面で辿る。鎖が全部成り立っている場面と、
@@ -5791,6 +5959,16 @@ export function becomingPolicyAgent(variant = {}) {
   // 付け、点数を足して混ぜることはしない。
   // variant.chainDrive === false で繋ぐ前のベータに戻る。
   const chainDriveOn = variant.chainDrive !== false;
+  // C-2 の棚卸し (2026-12-05) で足した読みの測り分け:
+  // trOpts は読み替え (攻撃手の立つ条件)、distOpts は距離
+  // (訪れる体の居残りの重み) へ渡す。どちらも既定で有効。
+  // viaEnergy は既定で切る: 経由サーチのエネルギーの欠けは
+  // 宣言としては残すが、凍結物差しでの切り分け (2026-12-05、
+  // RESULTS.md の Phase 5) で、C-1 側の山札切れ負けを増やす
+  // ことが分かったため、ベータの既定では辿らない。
+  // variant.viaEnergy === true で明示的に有効にできる。
+  const trOpts = { payableCandidate: variant.payableCandidate !== false, viaEnergy: variant.viaEnergy === true };
+  const distOpts = { visitExposure: variant.visitExposure !== false };
   const FINISH_KINDS = new Set(['selectFinish', 'setupBenchDone', 'bonusDone', 'heavyPass']);
 
   function rolesFor(state, seat) {
@@ -5843,7 +6021,7 @@ export function becomingPolicyAgent(variant = {}) {
       for (const o of opts) {
         const cc = cloneForEval(c);
         try { applyOption(cc, o.id); } catch { continue; }
-        const d = becomingDistanceFromBeings(translateBoard(observe(cc, seat), roles)).total - (FINISH_KINDS.has(o.kind) ? 0.01 : 0);
+        const d = becomingDistanceFromBeings(translateBoard(observe(cc, seat), roles, { ...trOpts, dashUsed: dashUsedNow(cc, seat) }), distOpts).total - (FINISH_KINDS.has(o.kind) ? 0.01 : 0);
         if (d < bestD - 1e-9) { bestD = d; bestOpt = o; }
       }
       if (!bestOpt) return;
@@ -5860,7 +6038,7 @@ export function becomingPolicyAgent(variant = {}) {
       if (canSanitize) sanitize(c, seat);
       try { applyOption(c, option.id); } catch { return Infinity; }
       settle(c, seat, roles);
-      sum += becomingDistanceFromBeings(translateBoard(observe(c, seat), roles)).total;
+      sum += becomingDistanceFromBeings(translateBoard(observe(c, seat), roles, { ...trOpts, dashUsed: dashUsedNow(c, seat) }), distOpts).total;
     }
     return sum / K;
   }
@@ -5872,6 +6050,7 @@ export function becomingPolicyAgent(variant = {}) {
       // 鎖を辿る (実物の場面で1回だけ。山札の答えは「残っている
       // 可能性」までで、中身は覗かない — 試作の読み方そのまま)。
       let chainIds = null;
+      let chainBlockedBy = null;
       if (chainDriveOn && state.phase !== 'setup') {
         try {
           const res = traceChain(state, seat, roles, deckTotalsFor(state, seat));
@@ -5891,42 +6070,209 @@ export function becomingPolicyAgent(variant = {}) {
             if (moves.length) {
               chainIds = new Set(moves.map(m => m.id));
               stats.chainSpoke++;
+            } else {
+              // 申告同士の先後 (サイクル11): 鎖の答えが全部、
+              // 山札を残す形の境目で外れた。
+              chainBlockedBy = 'reserveOverChain';
             }
+          }
+          // 次の欠けへの答えを辿る (2026-12-05、ベータ型ループ
+          // サイクル8で採用): 探す取りで、一番手前に届く取りが
+          // 無いときは、鎖が申告する「後ろのつながりで最初に
+          // 届くもの」への取りを駆動する。申告は鎖の側が持つ
+          // (traceChain の laterMoves)。他の判断では辿らない
+          // (一番手前の規律が優先する)。
+          if (!chainIds && !res.goalMet && state.pending?.kind === 'selectCards'
+            && state.pending.purpose === 'searchDeck' && res.laterMoves?.length) {
+            chainIds = new Set(res.laterMoves.map(m => m.id));
+            stats.chainSpoke++;
+            stats.chainLaterDrove++;
           }
         } catch { chainIds = null; }
       }
-      // 供給役をベンチに出さない (2026-12-05 採用、判断構造の物差し):
-      // 供給役 (roles.isSupply — りゅうむそうの借り先になるドラゴン)
-      // をベンチに置く手を、物差しにかける前の手の集まりから外す。
-      // 供給役の居場所はトラッシュであり、ベンチでは役割の宣言が
-      // ない。Kenさんの原則 (P19: 必要がない時はベンチに出さない)
-      // に照らした実測 (C-2×ベータ 200戦) では、ベンチに出た供給役
-      // が173回、そのうち技を打ったのは12回だけだった。外す経路は
-      // 2つ: (a) 手札からの playBasic、(b) 山札から直接ベンチに出る
-      // 探す選び (searchDeck で dest='bench')。例外は保険の場面
-      // だけ: ベンチが空で他に出せるたねポケモンがないとき (場切れ
-      // 負けの回避) と、探す選びで最低枚数を供給役なしでは満たせ
-      // ないときは外さない。セットアップの配置は対象外。採用時の
-      // 計測: 未使用の体 2.30→1.77体/戦 (アルファは1.80)、供給役の
-      // 未使用 153→40 (残りはセットアップ配置の分)、物差し1600戦
-      // 49.8% (変更前 48.9%、同種ペア)。variant.noSupplyBench ===
-      // false で採用前のベータに戻る。
+      // 供給役をベンチに出さない (2026-12-05 採用、判断構造の物差し;
+      // 同日、宣言を辿る形へ移行): 供給役の居場所はトラッシュだ —
+      // という申告は存在の側が持つ (宣言は src/relations.mjs の
+      // PLACES、entry は supplyTrash)。ここでは申告を辿るだけ:
+      // ベンチに出す手について、出そうとする存在の申告した
+      // 居場所を聞き、行き先が申告と矛盾するなら、その手は
+      // 物差しにかける前の手の集まりに入らない。根拠は Kenさんの
+      // 原則 (P19: 必要がない時はベンチに出さない) と、その実測
+      // (C-2×ベータ 200戦で、ベンチに出た供給役173回のうち技を
+      // 打ったのは12回だけ)。辿る経路は2つ: (a) 手札からの
+      // playBasic、(b) 山札から直接ベンチに出る探す選び
+      // (searchDeck で dest='bench')。例外は宣言の側に名前がある
+      // 場面だけ: benchoutInsurance (ベンチが空で他に出せる
+      // たねポケモンがないとき — 場切れ負けの回避) と
+      // searchMinimum (供給役なしでは探す選びの最低枚数を
+      // 満たせないとき)。セットアップの配置は対象外 (宣言の
+      // scope)。採用時の計測: 未使用の体 2.30→1.77体/戦
+      // (アルファは1.80)、供給役の未使用 153→40 (残りは
+      // セットアップ配置の分)、物差し1600戦 49.8% (変更前
+      // 48.9%、同種ペア)。variant.noSupplyBench === false で
+      // 採用前のベータに戻る (残るスイッチはこれだけ)。
+      // 移行前のドライバー側絞り込み (roles.isSupply を条件に
+      // 使う形) は、合意の計測 (影の照合415判断・対象200件で
+      // 不一致0、対戦の指紋72/72、物差し1600戦が移行前後で
+      // 同数852勝) が済んだので外した。経緯は RESULTS.md の
+      // 「居場所の宣言への移行」の節。
       let pool = options;
       if (variant.noSupplyBench !== false) {
-        const isSupplyCard = (o) => o.card != null && roles.isSupply(state.cards[o.card]?.def);
+        // 居場所の宣言を辿る: この手で場に出る存在が申告する
+        // 居場所が、行き先 (ベンチ) と矛盾するかどうか。
+        const benchContradicts = (o) => {
+          if (o.card == null) return false;
+          const e = traceDeclaredPlace(state.cards[o.card]?.def, roles);
+          return !!e && e.contradicts.includes('bench');
+        };
         if (state.phase === 'main' && !state.pending) {
           const basics = options.filter(o => o.kind === 'playBasic');
           const insuranceOnly = state.players[seat].bench.length === 0
-            && basics.length > 0 && basics.every(isSupplyCard);
-          if (!insuranceOnly) pool = options.filter(o => !(o.kind === 'playBasic' && isSupplyCard(o)));
+            && basics.length > 0 && basics.every(benchContradicts);
+          if (!insuranceOnly) pool = options.filter(o => !(o.kind === 'playBasic' && benchContradicts(o)));
+        } else if (state.phase === 'setup') {
+          // 用意の場面のベンチ配置にも居場所の申告を辿る
+          // (2026-12-05、ベータ型ループ サイクル4で supplyTrash の
+          // 範囲を広げ、visitOnPlay の用意専用の矛盾を足した)。
+          // バトル場への配置 (setupActive) は対象外 — 前に立つ
+          // 体が要るため。例外は場切れ保険だけ: ベンチが空で、
+          // 出せるたね全部が矛盾するときは絞らない。
+          const setupContradicts = (o) => {
+            if (o.card == null) return false;
+            // 用意の場面では、申告された居場所のどれか1つでも
+            // ベンチと矛盾すれば、その配置は申告と矛盾する
+            // (場面が読み方を決める — 訪れる体の申告は、登場時の
+            // 特性が働かない用意の場面ではベンチと両立しない)。
+            return traceDeclaredPlaces(state.cards[o.card]?.def, roles)
+              .some(e => e.contradicts.includes('bench') || e.setupBenchContradicts);
+          };
+          const places = options.filter(o => o.kind === 'setupBench');
+          const insuranceOnly = state.players[seat].bench.length === 0
+            && places.length > 0 && places.every(setupContradicts);
+          if (!insuranceOnly) pool = options.filter(o => !(o.kind === 'setupBench' && setupContradicts(o)));
         } else if (state.pending?.kind === 'selectCards' && state.pending.purpose === 'searchDeck' && state.pending.dest === 'bench') {
           const picks = options.filter(o => o.kind === 'selectPick');
-          const nonSupplyPicks = picks.filter(o => !isSupplyCard(o));
-          if (nonSupplyPicks.length >= (state.pending.min ?? 0)) {
-            pool = options.filter(o => !(o.kind === 'selectPick' && isSupplyCard(o)));
+          const okPicks = picks.filter(o => !benchContradicts(o));
+          if (okPicks.length >= (state.pending.min ?? 0)) {
+            pool = options.filter(o => !(o.kind === 'selectPick' && benchContradicts(o)));
           }
         }
         if (!pool.length) pool = options;
+      }
+      // 居場所の申告で手の集まりから外れた手を覚えておく
+      // (申告同士の先後の記録のため — サイクル11)。
+      const placeRemovedIds = new Set(options.filter(o => !pool.includes(o)).map(o => o.id));
+      // 用意のバトル場に立つ体の申告を辿る (2026-12-05、
+      // ベータ型ループ サイクル10で採用): 申告は存在の側が
+      // 持つ (src/relations.mjs の SETUP_LEAD)。軸の系列も、
+      // 前の席に入る体も選択肢に無いときだけ、前に立つ体を
+      // 「取られるサイドが一番少ない体」に限る。どちらかが
+      // ある場面は形の側の申告が決めるので、ここでは触らない。
+      let leadDrove = false;
+      if (state.pending?.kind === 'setupActive' && SETUP_LEAD) {
+        const leadOpts = pool.filter(o => o.kind === 'setupActive');
+        const hasRoleBody = leadOpts.some(o => {
+          const def = state.cards[o.card]?.def;
+          return def === 'regidrago-v' || (roles.frontBodies && roles.frontBodies.has(def));
+        });
+        if (!hasRoleBody && leadOpts.length > 1) {
+          const prizeOf = (o) => CARD_DEFS.get(state.cards[o.card]?.def)?.prizes ?? 1;
+          const minP = Math.min(...leadOpts.map(prizeOf));
+          const narrowed = pool.filter(o => o.kind !== 'setupActive' || prizeOf(o) === minP);
+          if (narrowed.length && narrowed.length < pool.length) {
+            pool = narrowed;
+            leadDrove = true;
+          }
+        }
+      }
+      // スタジアムの向きの申告を辿る (2026-12-05、ベータ型
+      // ループ サイクル14で採用。宣言は src/relations.mjs の
+      // STADIUM_FACING): パラレルシティを出すときの向きは、
+      // 青面 (ベンチ上限) を相手に向ける。エンジンの選択肢
+      // では「赤い面を自分に向ける (stadiumSideRed)」が
+      // 青を相手に向ける手に当たる。
+      let facingDrove = false;
+      if (state.pending?.kind === 'stadiumSide' && STADIUM_FACING) {
+        const narrowed = pool.filter(o => o.kind === 'stadiumSideRed');
+        if (narrowed.length) {
+          pool = narrowed;
+          facingDrove = true;
+          stats.facingDrove = (stats.facingDrove || 0) + 1;
+        }
+      }
+      // ポケモンレンジャーの使いどころの申告を辿る
+      // (2026-12-05、ベータ型ループ サイクル16で採用。宣言は
+      // src/relations.mjs の RANGER_USE): 消せるワザの効果が
+      // 場に無い場面では、レンジャーを出す手の集まりから
+      // 外す (サポート権の空費いをしない)。
+      let rangerHeld = false;
+      if (RANGER_USE && state.phase === 'main' && !state.pending
+        && pool.some(o => o.kind === 'playTrainer' && state.cards[o.card]?.def === RANGER_USE.card)
+        && !erasableEffectExists(state)) {
+        const narrowed = pool.filter(o => !(o.kind === 'playTrainer' && state.cards[o.card]?.def === RANGER_USE.card));
+        if (narrowed.length) {
+          pool = narrowed;
+          rangerHeld = true;
+          stats.rangerHeld = (stats.rangerHeld || 0) + 1;
+        }
+      }
+      // 手札の使い道の申告を辿る (2026-12-05、ベータ型ループ
+      // サイクル7で採用): コストの取りで、手札のカードが
+      // 「もう使えない」と申告しているカードが選択肢にあるなら、
+      // 払うのはそのカードからにする。申告は存在の側が持つ
+      // (src/chain-prototype.mjs の HAND_USE_DECLARATIONS —
+      // 手札という存在が、カード1枚ずつのこれからの使い道を
+      // 申告する)。ここでは申告を辿るだけ。根拠はサイクル4の
+      // 分類: コストの取りの沈黙場面では「手札のどのカードが、
+      // もう要らないか」を言う語彙が無かった。
+      // 例外: 鎖がこの取りに答えている場面 (chainIds がある)
+      // では鎖が優先する (供給役をコストに払って借り先の
+      // つながりを進める等、鎖の答えを上書きしない)。
+      // 「今は使えない」の段は申告として宣言してあるが、盤面が
+      // 変われば使い道が戻るので、この辿りでは使わない。
+      let useDrove = false;
+      if (state.pending?.kind === 'selectCards' && state.pending.purpose === 'playCost' && !chainIds) {
+        try {
+          const obsU = observe(state, seat);
+          const usesU = declareHandUses(obsU, readZones(obsU, deckTotalsFor(state, seat), roles), state, seat);
+          const deadIds = new Set(pool
+            .filter(o => o.kind === 'selectPick' && usesU.get(o.card)?.grade === 'dead')
+            .map(o => o.id));
+          if (deadIds.size) {
+            const narrowed = pool.filter(o => o.kind !== 'selectPick' || deadIds.has(o.id));
+            if (narrowed.length && narrowed.length < pool.length) {
+              pool = narrowed;
+              useDrove = true;
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // 戻す取りでも使い道の申告を辿る (2026-12-05、ベータ型
+      // ループ サイクル9で採用): トラッシュから手札に戻す取り
+      // では、申告は逆向きに働く — 「もう使えない」と申告された
+      // 候補は、他に候補がある限り戻さない。根拠はサイクル9の
+      // 分類: 戻す取り252場面のうち、期限切れのバトルVIPパスが
+      // 候補にあった場面45、そのうちベータが実際にそれを
+      // 戻していた場面7 (他に候補が無い場面は0)。鎖が答えて
+      // いる取りは鎖が優先する (その取りは外さない)。
+      let useAvoided = false;
+      if (state.pending?.kind === 'selectCards' && state.pending.purpose === 'selectFromZone') {
+        try {
+          const obsU = observe(state, seat);
+          const totalsU = deckTotalsFor(state, seat);
+          const deadIds = new Set(pool
+            .filter(o => o.kind === 'selectPick' && !(chainIds && chainIds.has(o.id))
+              && declareCandidateUse(obsU, totalsU, state, seat, roles, { inst: o.card, def: state.cards[o.card]?.def })?.grade === 'dead')
+            .map(o => o.id));
+          if (deadIds.size) {
+            const narrowed = pool.filter(o => o.kind !== 'selectPick' || !deadIds.has(o.id));
+            const canStillPick = narrowed.some(o => o.kind === 'selectPick') || pool.some(o => o.kind === 'selectFinish');
+            if (canStillPick && narrowed.length && narrowed.length < pool.length) {
+              pool = narrowed;
+              useAvoided = true;
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
       }
       const scored = pool.map(o => ({ o, d: evaluateOption(state, o, seat, roles) }));
       const bestD = Math.min(...scored.map(s => s.d));
@@ -5939,11 +6285,18 @@ export function becomingPolicyAgent(variant = {}) {
           const bestChainD = Math.min(...chainPool.map(s => s.d));
           tied = chainPool.filter(s => s.d <= bestChainD + EPS);
           drove = true;
+        } else if ([...chainIds].every(id => placeRemovedIds.has(id))) {
+          // 申告同士の先後 (サイクル11): 鎖の答えが全部、
+          // 居場所の申告で手の集まりから外れていた。
+          chainBlockedBy = 'placeOverChain';
         }
       }
       stats.decisions++;
       if (drove) stats.chainDrove++;
-      const cur = becomingDistanceFromBeings(translateBoard(observe(state, seat), roles)).total;
+      if (useDrove) stats.useDrove++;
+      if (useAvoided) stats.useAvoided++;
+      if (leadDrove) stats.leadDrove++;
+      const cur = becomingDistanceFromBeings(translateBoard(observe(state, seat), roles, { ...trOpts, dashUsed: dashUsedNow(state, seat) }), distOpts).total;
       // 沈黙は「物差しが何も言わず、鎖も何も言わなかった場面」
       // だけを数える。鎖が駆動した判断は沈黙ではない。
       const isSilent = !drove && bestD >= cur - EPS && scored.every(s => s.d <= cur + EPS);
@@ -5956,10 +6309,39 @@ export function becomingPolicyAgent(variant = {}) {
         stats.attackTies++;
         if (tiedAttacks.length >= 2) stats.multiAttackTies++;
       }
+      // おつかいダッシュの先後 (サイクル13、宣言は
+      // src/relations.mjs の DASH_PRESENCE.precedence):
+      // 番を終える手が選ばれた場面で、ダッシュの権利が
+      // まだ使えて山札に余りがあれば、そちらを先に使う。
+      // 番を終える手には、使ったあと番が終わる特性
+      // (定義に endsTurn を持つもの) も含む。
+      let finalChoice = chosen.o;
+      let dashDrove = false;
+      const chosenEndsTurn = finalChoice.kind === 'attack' || finalChoice.kind === 'endTurn'
+        || (finalChoice.kind === 'useAbility' && (() => {
+          const pk = state.pokes[finalChoice.poke];
+          if (!pk) return false;
+          const d = CARD_DEFS.get(state.cards[pk.stack[pk.stack.length - 1]].def);
+          return (d?.abilities || []).some(a => a.name === finalChoice.ability && a.endsTurn);
+        })());
+      // バトル場の体が替わる手 (にげる・グズマ) も、替わった
+      // 時点で権利が消える点では番を終える手と同じ (サイクル
+      // 15で先後の申告を拡張)。
+      const chosenChangesActive = finalChoice.kind === 'retreat'
+        || (finalChoice.kind === 'playTrainer' && state.cards[finalChoice.card]?.def === 'guzma');
+      if ((chosenEndsTurn || chosenChangesActive) && !dashUsedNow(state, seat)) {
+        const dashOpt = options.find(o => o.kind === 'useAbility' && o.ability === DASH_PRESENCE.ability);
+        const deckCount = state.players[seat].deck.length;
+        if (dashOpt && deckCount > GAME_SHAPE.deckReserve.floor) {
+          finalChoice = dashOpt;
+          dashDrove = true;
+          stats.dashDrove = (stats.dashDrove || 0) + 1;
+        }
+      }
       // 段2の数え上げ用の読み出し口 (振る舞いは変えない):
       // この判断で「進められる」と答えた手の集まりと、選んだ手。
-      agentFn.lastDecision = { tied: tied.map(s => s.o.id), chosen: chosen.o.id, drove, silent: isSilent };
-      return chosen.o;
+      agentFn.lastDecision = { tied: tied.map(s => s.o.id), chosen: finalChoice.id, drove, silent: isSilent, useDrove, useAvoided, leadDrove, chainBlockedBy, dashDrove, facingDrove, rangerHeld };
+      return finalChoice;
     } catch {
       stats.exceptions++;
       return options[0];
