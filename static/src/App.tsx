@@ -91,7 +91,7 @@ function CardFace({
   const fixed = typeof width === "number" && !fill;
   const height = fixed ? Math.round((width * 614) / 440) : undefined;
   const sizeStyle: React.CSSProperties = fill
-    ? { height: "100%", width: "auto", aspectRatio: "440 / 614", maxWidth: "100%" }
+    ? { width: "100%", height: "100%", display: "block" }
     : fixed
       ? { width, height }
       : { width, aspectRatio: "440 / 614" };
@@ -198,9 +198,9 @@ function PokeTile({
       className="relative flex flex-col items-center gap-1"
       style={
         fill
-          ? { height: "100%" }
+          ? { height: "100%", width: "100%" }
           : fluid
-            ? { width: "100%", maxWidth: 76 }
+            ? { width: "100%", maxWidth: "min(68px, 7dvh)" }
             : { width: large ? 168 : 76 }
       }
     >
@@ -211,7 +211,16 @@ function PokeTile({
           outlineOffset: 2,
           borderRadius: 10,
           ...(fill
-            ? { flex: "1 1 0", minHeight: 0, display: "flex", justifyContent: "center" }
+            ? {
+                // The wrapper is the aspect box: its height comes from the
+                // flex share, its width from the card ratio, and the face
+                // fills it. Sizing the img by height% + aspect-ratio
+                // instead collapsed/crop-cropped it in WebKit.
+                flex: "1 1 0",
+                minHeight: 0,
+                aspectRatio: "440 / 614",
+                maxWidth: "100%",
+              }
             : null),
         }}
       >
@@ -237,6 +246,48 @@ function PokeTile({
           <span className="absolute -bottom-2 -left-2 rounded-[6px] overflow-hidden border-2 border-white shadow">
             <CardFace def={poke.tool} meta={meta} width={26} />
           </span>
+        )}
+        {fill && (
+          // Active tile: the HP readout rides on the card's lower edge
+          // (same Pocket-style overlay as the bench) so the card itself
+          // gets the full height the board can offer.
+          <div
+            className="px-1.5 py-[3px] flex items-center gap-1"
+            style={{
+              position: "absolute",
+              bottom: 0,
+              left: 0,
+              width: "100%",
+              background: "rgba(255,255,255,0.88)",
+              borderRadius: "0 0 8px 8px",
+            }}
+          >
+            <span className="font-black text-[11px] text-[#173a5e] leading-none">
+              {remain}
+            </span>
+            <div
+              className="flex-1 h-[5px] rounded-full overflow-hidden"
+              style={{ background: "#d7e9f7" }}
+              role="progressbar"
+              aria-valuenow={remain}
+              aria-valuemin={0}
+              aria-valuemax={maxHp}
+              aria-label={`残りHP ${remain}`}
+            >
+              <div
+                className="h-full rounded-full"
+                style={{
+                  width: `${pct}%`,
+                  background:
+                    pct > 50 ? "#43c04a" : pct > 25 ? "#f5b81d" : "#e8402a",
+                  transition: "width 300ms ease",
+                }}
+              />
+            </div>
+            <span className="text-[9px] font-bold text-[#5b7a99] leading-none">
+              / {maxHp}
+            </span>
+          </div>
         )}
       </div>
       {!large && !fill ? (
@@ -278,8 +329,8 @@ function PokeTile({
             />
           </div>
         </div>
-      ) : (
-      <div className={`w-full px-0.5${fill ? " shrink-0" : ""}`}>
+      ) : fill ? null : (
+      <div className="w-full px-0.5">
         <div className="flex items-baseline justify-center gap-1">
           <span
             className={`font-black ${large ? "text-xl" : "text-[13px]"} text-[#173a5e]`}
@@ -334,7 +385,7 @@ function PokeTile({
       onClick={onTap}
       aria-label={`${poke.name}（残りHP ${remain}）`}
       className="p-0 bg-transparent border-0 cursor-pointer"
-      style={{ minHeight: 0, ...(fill ? { height: "100%" } : null) }}
+      style={{ minHeight: 0, ...(fill ? { height: "100%", width: "100%" } : null) }}
     >
       {content}
     </button>
@@ -344,10 +395,32 @@ function PokeTile({
 function EmptySlot({
   label,
   width = 64,
+  fill,
 }: {
   label: string;
   width?: number | string;
+  // fill: height-driven like CardFace's fill — the slot takes the height
+  // its flex parent offers instead of a fixed pixel height, so a short
+  // viewport shrinks the slot instead of letting it overlap neighbours.
+  fill?: boolean;
 }) {
+  if (fill) {
+    return (
+      <div
+        className="rounded-[8px] flex items-center justify-center text-[10px] font-bold text-[#8fb6d9]"
+        style={{
+          height: "100%",
+          maxHeight: 154,
+          aspectRatio: "440 / 614",
+          border: "2px dashed #bcd9f2",
+          background: "rgba(255,255,255,0.35)",
+        }}
+        aria-hidden
+      >
+        {label}
+      </div>
+    );
+  }
   const fixed = typeof width === "number";
   return (
     <div
@@ -1124,7 +1197,7 @@ function BattleScreen({
         { length: Math.max(0, benchLimit(skyField) - side.bench.length) },
         (_, i) => (
           <div key={`e-${i}`} className="flex justify-center min-w-0">
-            <div style={{ width: "100%", maxWidth: 76 }}>
+            <div style={{ width: "100%", maxWidth: "min(68px, 7dvh)" }}>
               <EmptySlot label="ベンチ" width="100%" />
             </div>
           </div>
@@ -1159,7 +1232,7 @@ function BattleScreen({
       </div>
     ) : (
       <div className="h-full flex items-center justify-center">
-        <EmptySlot label="バトル場" width={110} />
+        <EmptySlot label="バトル場" fill />
       </div>
     );
 
@@ -1356,7 +1429,7 @@ function BattleScreen({
         {isPending && (
           <div
             className="mt-2 rounded-[18px] bg-white p-3 shadow-lg pop-in shrink-0 overflow-y-auto"
-            style={{ maxHeight: "34dvh" }}
+            style={{ maxHeight: "30dvh" }}
             aria-label="選択肢"
           >
             {pendingTiles.length > 0 && (
@@ -1525,6 +1598,11 @@ function BattleScreen({
         )}
 
         {/* ===== hand + end turn ===== */}
+        {/* While a selection sheet is open the hand row is hidden: the
+            sheet already lists the choices, and the freed height is what
+            lets both boards keep a real active slot on short viewports
+            instead of collapsing and overflowing into their neighbours. */}
+        {!isPending && (
         <div className="flex items-end gap-2 mt-2 shrink-0">
           <div
             className="flex-1 flex gap-0 overflow-x-auto pt-3 pb-2 px-2 rounded-[18px] min-w-0"
@@ -1572,7 +1650,7 @@ function BattleScreen({
                     <CardFace
                       def={c.def}
                       meta={meta}
-                      width="clamp(50px, 9.2dvh, 84px)"
+                      width="clamp(44px, 7.2dvh, 76px)"
                     />
                   </span>
                 </button>
@@ -1603,6 +1681,7 @@ function BattleScreen({
             終了
           </button>
         </div>
+        )}
 
         {/* ===== winner overlay ===== */}
         {view.over && !busy && (
