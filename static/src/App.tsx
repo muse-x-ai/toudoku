@@ -862,35 +862,6 @@ function StartScreen({
 
         <div className="mt-4 w-full">
           <div className="text-[13px] font-black text-[#173a5e] mb-2">
-            CPUドライバー
-          </div>
-          <div
-            className="rounded-[20px] p-3.5 text-left"
-            style={{
-              background: "#ffffff",
-              color: "#173a5e",
-              border: "3px solid #d8ecfa",
-              boxShadow: "0 6px 16px rgba(23,58,94,0.18)",
-              minHeight: 92,
-            }}
-          >
-            <div className="text-xl font-black leading-tight">
-              ベータ
-              <span className="ml-2 inline-block rounded-full bg-[#ffc61a] text-[#173a5e] text-[11px] font-black px-2 py-0.5 align-middle">
-                固定
-              </span>
-            </div>
-            <div
-              className="text-[12px] font-bold mt-1 leading-snug"
-              style={{ color: "#5b7a99" }}
-            >
-              場のつながりから次の形を読む、発想型の打ち手
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-4 w-full">
-          <div className="text-[13px] font-black text-[#173a5e] mb-2">
             先攻・後攻
           </div>
           <div

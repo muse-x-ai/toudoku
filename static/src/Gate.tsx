@@ -7,7 +7,7 @@
 //
 // 合言葉を変えるには：新しい合言葉の SHA-256（UTF-8）を計算して
 // GATE_PASSPHRASE_SHA256 の値を差し替えるだけ。現在の合言葉は
-// 「どらごん」。
+// 「hsp」。
 //
 // ゲートを通るまでは App 自体を描画しないので、対戦セッションは
 // 一切作られない。通過状態は sessionStorage に置く（同じタブの
@@ -18,7 +18,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 
 // 合言葉の SHA-256（UTF-8, hex）。差し替えはこの1行だけ。
 const GATE_PASSPHRASE_SHA256 =
-  "242fccf8c3527b29994ce8dd6f49b012544c54752440507fcca1ad73d8128342";
+  "bd531be5e145095626917a5134b118554a267e7cbca64293793a1ece5bd88ce5";
 
 const GATE_STORAGE_KEY = "toudoku-gate";
 
