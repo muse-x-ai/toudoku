@@ -1,12 +1,14 @@
 // Arena: drives games using ONLY the declared protocol
 // (createGame / legalOptions / applyOption / observe / state.log).
-import { createGame, legalOptions, applyOption, observe, projectState, matchCostUnits, unitsFromEnergyDefs } from './engine.mjs';
+import { createGame, legalOptions, applyOption, observe, projectState, matchCostUnits, unitsFromEnergyDefs, evalCondition } from './engine.mjs';
 import { CARD_DEFS } from './cards.mjs';
 import { checkInvariants } from './invariants.mjs';
 import { replayLog, diffProjections } from './replay.mjs';
 import { rngNext, shuffleInPlace } from './rng.mjs';
-import { traceEnergyScore, OPENING_SHAPE, GAME_SHAPE, OPPONENT_READING, ITEM_LOCK, traceDeclaredPlace, traceDeclaredPlaces, ATTACKER_STANDING, SETUP_LEAD, DASH_PRESENCE, STADIUM_FACING, RANGER_USE } from './relations.mjs';
+import { traceEnergyScore, OPENING_SHAPE, GAME_SHAPE, OPPONENT_READING, ITEM_LOCK, traceDeclaredPlace, traceDeclaredPlaces, ATTACKER_STANDING, SETUP_LEAD, DASH_PRESENCE, STADIUM_FACING, RANGER_USE, LEAFEON_ABILITY_USE, SEARCHER_PICK_USE, ROUTE_CHAIN_USE, ROUTE_PLAN_USE } from './relations.mjs';
 import { traceChain, deckTotalsFor, readZones, declareHandUses, declareCandidateUse } from './chain-prototype.mjs';
+import { traceRouteChain } from './route-chains.mjs';
+import { tracePlan } from './cross-turn-chains.mjs';
 const deckJson = {"cards":{"akamatsu":1,"basic-fire-energy":2,"basic-grass-energy":3,"battle-compressor":1,"budew":1,"carmine":1,"counter-catcher":2,"crobat-v":1,"dedenne-gx":2,"dialga-gx":1,"double-dragon-energy":4,"dragapult-ex":1,"guzma":2,"hisuian-heavy-ball":1,"iono":1,"koraidon-ex":1,"kyurem":1,"latias-ex":1,"marshadow":1,"megaton-blower":1,"muscle-band":2,"mysterious-treasure":4,"noivern-ex":1,"oricorio-gx":1,"path-to-the-peak":1,"professor-sycamore":2,"quick-ball":4,"raihan":2,"regidrago-v":4,"regidrago-vstar":3,"stormy-mountains":1,"sudowoodo":1,"tapu-lele-gx":1,"ultra-ball":1,"vs-seeker":3},"name":"レジドラゴVSTAR(ツワブキ杯2025-10 TOP4 / コライドンex型・仮確定リスト)"};
 
 export function randomAgent(rng) {
@@ -5455,6 +5457,23 @@ export function becomingDistance(obs, roles) {
   // 読み替えの照合がずれないよう両方に置く)。
   present.vstarRight = !self.vstarUsed;
   missing.vstarRight = present.vstarRight ? 0 : W.vstarRight;
+  // 場が続く形 (サイクル27、beings 側と同じ項目。読み替えの
+  // 照合がずれないよう両方に置く)。
+  present.benchBehind = self.bench.length > 0;
+  missing.benchBehind = present.benchBehind ? 0 : W.benchBehind;
+  // 場が一度に崩れない形 (サイクル30、beings 側と同じ項目。
+  // 読み替えの照合がずれないよう両方に置く)。
+  {
+    if (self.bench.length === 0) { present.benchDepth = false; missing.benchDepth = 0; }
+    else if (self.bench.length >= 2) { present.benchDepth = true; missing.benchDepth = 0; }
+    else {
+      const oppBeings = readOpponentBeings(obs).beings;
+      const benchFalls = threatAgainst(self.bench[0], oppBeings, false).state === 'falls';
+      const actFalls = !!act && threatAgainst(act, oppBeings, true).state === 'falls';
+      missing.benchDepth = benchFalls && actFalls ? W.benchDepth : benchFalls ? W.benchDepth * 0.5 : 0;
+      present.benchDepth = missing.benchDepth === 0;
+    }
+  }
   // 山札を残す形
   missing.deckReserve = GAME_SHAPE.deckReserve.perCard
     * Math.max(0, GAME_SHAPE.deckReserve.floor - self.deckCount);
@@ -5915,6 +5934,32 @@ export function becomingDistanceFromBeings(tr, opts = {}) {
   // 権利の状態は読み替えが宣言済みで、ここでは数えるだけ)。
   present.vstarRight = tr.player.vstar !== 'spent';
   missing.vstarRight = present.vstarRight ? 0 : W.vstarRight;
+  // 場が続く形 (サイクル27): バトル場が倒されても場が
+  // 空かないよう、ベンチに体がいるか。場所は場の側が持つ
+  // ので、読み替えのベンチの並びから読む。
+  // opts.benchBehind === false で数えない読みに戻る
+  // (測り分け用)。
+  present.benchBehind = tr.places.bench.length > 0;
+  missing.benchBehind = (present.benchBehind || opts.benchBehind === false) ? 0 : W.benchBehind;
+  // 場が一度に崩れない形 (サイクル30): ベンチが1体のとき
+  // だけ語る。その1体が倒されうる読みなら半分欠け、
+  // バトル場も倒されうるなら全部欠ける (宣言は
+  // src/relations.mjs の GAME_SHAPE の benchDepth)。
+  // opts.benchDepth === false で数えない読みに戻る
+  // (測り分け用)。
+  {
+    const bench = tr.places.bench;
+    if (bench.length === 0) { present.benchDepth = false; missing.benchDepth = 0; }
+    else if (bench.length >= 2) { present.benchDepth = true; missing.benchDepth = 0; }
+    else {
+      const benchFalls = !!bench[0].threat && bench[0].threat.state === 'falls';
+      const actFalls = !!act && !!act.threat && act.threat.state === 'falls';
+      missing.benchDepth = opts.benchDepth === false ? 0
+        : benchFalls && actFalls ? W.benchDepth
+        : benchFalls ? W.benchDepth * 0.5 : 0;
+      present.benchDepth = missing.benchDepth === 0;
+    }
+  }
   // 山札を残す形
   missing.deckReserve = GAME_SHAPE.deckReserve.perCard
     * Math.max(0, GAME_SHAPE.deckReserve.floor - tr.deck);
@@ -5937,9 +5982,245 @@ export function becomingDistanceFromBeings(tr, opts = {}) {
     missing.attacker, missing.nextAttacker, missing.borrowDepth, missing.front,
     missing.unstick, missing.prize, missing.oppProgress, missing.oppBenchSetup, missing.deckReserve,
     missing.attachRight, missing.supporterRight, missing.dashRight, missing.threatened, missing.oppLocked,
-    missing.oppItemLocked, missing.extraTurn, missing.vstarRight,
+    missing.oppItemLocked, missing.extraTurn, missing.vstarRight, missing.benchBehind, missing.benchDepth,
   ].reduce((a, b) => a + b, 0);
   return { total, missing, present };
+}
+
+// ============================================================
+// この番に届く連なり — 盤面からの読み (アダプタ)
+// (2026-12-08、申告は src/relations.mjs の ROUTE_CHAIN_USE、
+// 道の申告と辿りは src/route-chains.mjs)
+//
+// 実際の盤面から、試作 (route-chains) の抽象入力を作る。
+// 攻撃手は場のレジドラゴVSTAR (りゅうむそう [草草炎] が
+// 欠けの物差し)。読むのはドライバーが正当に知りうる情報
+// だけ: 自分の手札・トラッシュ・場、権利の残り、前の
+// 相手の番に自分のポケモンがきぜつしたか (エンジン自身の
+// 読み evalCondition)、山札に基本草が残っている可能性
+// (山札の答え mayRemain)。レガシースターの送りで増える
+// トラッシュの中身は知りえないので legacyMillBasics は
+// 渡さない (回収の枝だけが立つ)。てんのさけびは運に
+// 懸かる道なので canTenNoSakebi は false (駆動に使わない)。
+// 戻り値: { attackers: [{inst, def, active, missing, trace,
+// sit}], best } — best は「届く」連なりの中で、攻撃まで
+// 届くもの → バトル場の攻撃手 → 手数の少ないもの、の順で
+// 一番のもの。届く連なりが無ければ best は null。
+// ============================================================
+const ROUTE_COST_RYUMU = ['grass', 'grass', 'fire'];
+
+export function basicEnergyTypeOf(def) {
+  const d = CARD_DEFS.get(def);
+  return d && d.kind === 'basicEnergy' ? d.energyType : null;
+}
+
+export function readRouteChainBoard(state, seat, roles, options) {
+  if (!state || state.phase !== 'main') return null;
+  const obs = observe(state, seat);
+  const P = state.players[seat];
+  const field = [obs.self.active, ...obs.self.bench].filter(Boolean);
+  const vstars = field.filter(pv => pv.def === 'regidrago-vstar');
+  if (!vstars.length) return null;
+  let deckHasGrass = false;
+  try { deckHasGrass = readZones(obs, deckTotalsFor(state, seat), roles).deck.mayRemain('basic-grass-energy'); } catch { /* 山札の答えが読めない場面では false */ }
+  const handBasics = [], trashBasics = [];
+  let handDde = 0, trashDde = 0;
+  for (const c of obs.self.hand) {
+    const t = basicEnergyTypeOf(c.def);
+    if (t) handBasics.push(t);
+    else if (c.def === 'double-dragon-energy') handDde++;
+  }
+  for (const c of obs.self.trash) {
+    const t = basicEnergyTypeOf(c.def);
+    if (t) trashBasics.push(t);
+    else if (c.def === 'double-dragon-energy') trashDde++;
+  }
+  let knockedOutLastTurn = false;
+  try { knockedOutLastTurn = evalCondition(state, seat, 'fx:condition.ownPokemonKOduringOppPrevTurn'); } catch { /* 読めない場面では false */ }
+  // リーフィアVの特性がこの番まだ使えるか: 場にいて、合法手に
+  // 特性が出ていること (合法手が手渡しされていない読みでは
+  // 場にいることだけで読む)。
+  const leafeonOnField = field.some(pv => pv.def === 'leafeon-v')
+    && (!options || options.some(o => o.kind === 'useAbility' && o.ability === 'りょくかさいぼう'));
+  const baseSit = {
+    cost: ROUTE_COST_RYUMU,
+    handBasics, handDde, deckHasGrass, trashBasics, trashDde,
+    knockedOutLastTurn,
+    rights: {
+      attach: !P.energyAttached,
+      supporter: !P.supporterUsed,
+      vstar: !P.vstarUsed && P.deck.length > 0,
+    },
+    attackerIsDragon: true,
+    canTenNoSakebi: false,
+    kibanaInHand: obs.self.hand.some(c => c.def === 'raihan'),
+    leafeonOnField,
+    kiaiAvailable: obs.self.active?.def === 'squawkabilly-ex',
+  };
+  const attackers = vstars.map(pv => {
+    const units = unitsFromEnergyDefs(pv.energies.map(d => CARD_DEFS.get(d)), 'dragon');
+    const sit = { ...baseSit, attachedUnits: units, attackerInActive: obs.self.active?.inst === pv.inst };
+    const trace = traceRouteChain(sit);
+    return { inst: pv.inst, def: pv.def, active: sit.attackerInActive, missing: trace.missing, trace, sit };
+  });
+  // 「届く連なり」の対象は、欠けのある攻撃手だけ (既に完成
+  // している攻撃手は連なりを必要としない — その攻撃手が
+  // いると、欠けのある攻撃手の連なりが覆い隠されてしまう)。
+  const complete = attackers.filter(a => a.trace.kind === '届く' && a.missing.length > 0);
+  complete.sort((a, b) =>
+    (b.trace.attackAfter - a.trace.attackAfter)
+    || (b.active - a.active)
+    || (a.trace.chain.length - b.trace.chain.length));
+  return { attackers, best: complete[0] || null };
+}
+
+// 選んだ手が、連なりに入っている手かどうか (数え上げ用。
+// ドライバーの駆動の判定とは別に、宣言の側の事実として
+// 読む)。entry は readRouteChainBoard の attackers の要素。
+export function routeStepMatches(option, state, entry) {
+  if (!option || !entry) return false;
+  const steps = entry.trace.chain;
+  if (!steps.length) return option.kind === 'attack' && option.poke === entry.inst;
+  return steps.some(st => {
+    switch (st.route) {
+      case 'attach-basic': {
+        const t = basicEnergyTypeOf(state.cards[option.card]?.def);
+        return option.kind === 'attachEnergy' && option.poke === entry.inst && !!t && entry.trace.missing.includes(t);
+      }
+      case 'attach-dde':
+        return option.kind === 'attachEnergy' && option.poke === entry.inst
+          && state.cards[option.card]?.def === 'double-dragon-energy';
+      case 'kibana':
+        return option.kind === 'playTrainer' && state.cards[option.card]?.def === 'raihan';
+      case 'legacy-star':
+        return option.kind === 'useAbility' && option.ability === 'レガシースター';
+      case 'leafeon-ability':
+        return option.kind === 'useAbility' && option.ability === 'りょくかさいぼう';
+      case 'kiai-wo-ireru':
+        return option.kind === 'attack' && option.attackName === 'きあいをいれる';
+      default: return false;
+    }
+  });
+}
+
+// ============================================================
+// 次の番に届く連なり (計画) — 盤面からの読み (アダプタ)
+// (2026-12-10、申告は src/relations.mjs の ROUTE_PLAN_USE、
+// 道の申告と辿りは src/cross-turn-chains.mjs の tracePlan、
+// 設計メモ files/cross-turn-route-design.md)
+//
+// readRouteChainBoard の攻撃手の読み (sit) に、計画の辿りが
+// 要る3点を足して tracePlan を辿る:
+//   - attackerHp: 攻撃手の残りHP (場の公開情報)
+//   - opponentThreatDamage: 相手のバトル場が払えるワザの
+//     ダメージの最大 (readOpponentBeings の読み — 相手の場と
+//     トラッシュは公開情報。自分のバトル場に対する合成
+//     ダメージで読む)。壊れやすさの判定にだけ使う。
+//   - canSwitchActive: この番にバトル場を引っ込める交代が
+//     できるか (合法手のにげると、グズマ/プライム
+//     キャッチャーの使用から読む)
+//   - benchAttacker: バトル場の攻撃手に対する、ベンチの
+//     予備のレジドラゴVSTAR (欠けの少ない方)
+// 読むのはドライバーが正当に知りうる情報だけ (相手の
+// 手札の中身・山札の順番は読まない。次の番の引きにも
+// 依存させない — tracePlan の側の約束)。
+// 戻り値: { attackers: [{...entry, plan, planTargetInst,
+// planTargetMissing}], best } — best は「次の番に届く」
+// 計画の中で、壊れにくいもの → バトル場の攻撃手 →
+// 手数の少ないもの、の順で一番のもの。計画が無ければ
+// best は null。rcPre に readRouteChainBoard の結果を
+// 渡すと、その読みを使い回す (この番に届く連なりが
+// ある場面では、計画は数えない)。
+// ============================================================
+export function readPlanBoard(state, seat, roles, options, rcPre = null) {
+  const rc = rcPre || readRouteChainBoard(state, seat, roles, options);
+  if (!rc) return null;
+  if (rc.best) return { attackers: [], best: null, thisTurnChain: true };
+  const obs = observe(state, seat);
+  let threat = 0;
+  try {
+    const oppBeings = readOpponentBeings(obs);
+    const oppActive = oppBeings.beings.find(b => b.inst === obs.opponent.active?.inst);
+    if (oppActive) threat = Math.max(0, ...oppActive.attacks.map(a => {
+      const v = a.damageVsActive && typeof a.damageVsActive === 'object' ? a.damageVsActive.total : a.damageVsActive;
+      return Number.isFinite(v) ? v : (a.damage || 0);
+    }));
+  } catch { /* 相手の読みが立たない場面では脅威は 0 (壊れやすさは数えない側) */ }
+  let canSwitchActive = false;
+  if (options) {
+    canSwitchActive = options.some(o => o.kind === 'retreat'
+      || (o.kind === 'playTrainer' && (state.cards[o.card]?.def === 'guzma' || state.cards[o.card]?.def === 'prime-catcher')));
+  }
+  const views = new Map([obs.self.active, ...obs.self.bench].filter(Boolean).map(p => [p.inst, p]));
+  const attackers = rc.attackers.map(entry => {
+    const pv = views.get(entry.inst);
+    const sit = {
+      ...entry.sit,
+      attackerHp: pv ? pv.hp - pv.damage : undefined,
+      opponentThreatDamage: threat,
+      canSwitchActive,
+    };
+    let reserve = null;
+    if (entry.active) {
+      reserve = rc.attackers.filter(a => !a.active && a.inst !== entry.inst)
+        .sort((a, b) => a.missing.length - b.missing.length)[0] || null;
+      if (reserve) {
+        const rpv = views.get(reserve.inst);
+        sit.benchAttacker = {
+          attachedUnits: [...(reserve.sit.attachedUnits || [])],
+          attackerIsDragon: true,
+          hp: rpv ? rpv.hp - rpv.damage : undefined,
+        };
+      }
+    }
+    const plan = tracePlan(sit);
+    const planTargetInst = plan.kind === '次の番に届く'
+      ? (plan.plan.target === 'bench' && reserve ? reserve.inst : entry.inst) : null;
+    const planTargetMissing = plan.kind === '次の番に届く'
+      ? (plan.plan.target === 'bench' && reserve ? reserve.missing : plan.missing) : null;
+    return { ...entry, planSit: sit, plan, planTargetInst, planTargetMissing };
+  });
+  const plans = attackers.filter(a => a.plan.kind === '次の番に届く' && a.missing.length > 0);
+  plans.sort((a, b) =>
+    ((a.plan.plan.fragility.fragile ? 1 : 0) - (b.plan.plan.fragility.fragile ? 1 : 0))
+    || (b.active - a.active)
+    || ((a.plan.plan.thisTurnSteps.length + a.plan.plan.nextTurnSteps.length)
+      - (b.plan.plan.thisTurnSteps.length + b.plan.plan.nextTurnSteps.length)));
+  return { attackers, best: plans[0] || null, thisTurnChain: false };
+}
+
+// 選んだ手が、計画の「この番に進める一手」に入っている手か
+// どうか (数え上げ用。ドライバーの駆動の判定とは別に、
+// 宣言の側の事実として読む)。entry は readPlanBoard の
+// attackers の要素 (best)。
+export function planStepMatches(option, state, entry) {
+  if (!option || !entry || entry.plan?.kind !== '次の番に届く') return false;
+  const steps = entry.plan.plan.thisTurnSteps;
+  const target = entry.planTargetInst;
+  const missing = entry.planTargetMissing || [];
+  return steps.some(st => {
+    switch (st.route) {
+      case 'attach-basic': {
+        const t = basicEnergyTypeOf(state.cards[option.card]?.def);
+        return option.kind === 'attachEnergy' && option.poke === target && !!t && missing.includes(t);
+      }
+      case 'attach-dde':
+        return option.kind === 'attachEnergy' && option.poke === target
+          && state.cards[option.card]?.def === 'double-dragon-energy';
+      case 'kibana':
+        return option.kind === 'playTrainer' && state.cards[option.card]?.def === 'raihan';
+      case 'legacy-star':
+        return option.kind === 'useAbility' && option.ability === 'レガシースター';
+      case 'leafeon-ability':
+        return option.kind === 'useAbility' && option.ability === 'りょくかさいぼう';
+      case 'kiai-wo-ireru':
+        return option.kind === 'attack' && option.attackName === 'きあいをいれる';
+      case 'switch-active':
+        return (option.kind === 'retreat' && option.poke === target)
+          || (option.kind === 'playTrainer' && (state.cards[option.card]?.def === 'guzma' || state.cards[option.card]?.def === 'prime-catcher'));
+      default: return false;
+    }
+  });
 }
 
 export function becomingPolicyAgent(variant = {}) {
@@ -5968,7 +6249,22 @@ export function becomingPolicyAgent(variant = {}) {
   // ことが分かったため、ベータの既定では辿らない。
   // variant.viaEnergy === true で明示的に有効にできる。
   const trOpts = { payableCandidate: variant.payableCandidate !== false, viaEnergy: variant.viaEnergy === true };
-  const distOpts = { visitExposure: variant.visitExposure !== false };
+  const distOpts = { visitExposure: variant.visitExposure !== false, benchBehind: variant.benchBehind !== false, benchDepth: variant.benchDepth !== false };
+  // サイクル31 (2026-12-07): りょくかさいぼうの申告に山札の
+  // 答え (基本草が残っている可能性) を結ぶ。variant.leafDeck
+  // === false で名づける前のベータに戻る (分岐検証用)。
+  // サイクル32 (2026-12-07): 鎖の側に「草で払える枠が増える
+  // 先があるときだけ進める」(variant.leafCover) を足し、
+  // ドライバーの側にも使いどころの申告 (LEAFEON_ABILITY_USE、
+  // variant.leafUse) を辿る行を足した。
+  // サイクル41 (2026-12-07): 鎖のエネルギーのつながりに
+  // 「トラッシュから取る選び」(レガシースターの取り戻し等)
+  // を足した (variant.legacyTake)。
+  // サイクル42 (2026-12-07): 鎖のエネルギーのつながりの
+  // 手貼りの答えに「その1枚で払えるようになる進化した主力が
+  // いる場面では、別の先への手貼りは進めない」を足した
+  // (variant.completeFirst)。
+  const chainOpts = { leafDeck: variant.leafDeck !== false, leafCover: variant.leafCover !== false, legacyTake: variant.legacyTake !== false, completeFirst: variant.completeFirst !== false, leafHandFirst: variant.leafHandFirst !== false, leafOrder: variant.leafOrder !== false, leafOneShort: variant.leafOneShort !== false };
   const FINISH_KINDS = new Set(['selectFinish', 'setupBenchDone', 'bonusDone', 'heavyPass']);
 
   function rolesFor(state, seat) {
@@ -6053,7 +6349,7 @@ export function becomingPolicyAgent(variant = {}) {
       let chainBlockedBy = null;
       if (chainDriveOn && state.phase !== 'setup') {
         try {
-          const res = traceChain(state, seat, roles, deckTotalsFor(state, seat));
+          const res = traceChain(state, seat, roles, deckTotalsFor(state, seat), chainOpts);
           if (!res.goalMet && res.moves.length) {
             let moves = res.moves;
             // 山札を残す形との境目: 残りの山札が形の宣言の境目
@@ -6216,6 +6512,253 @@ export function becomingPolicyAgent(variant = {}) {
           stats.rangerHeld = (stats.rangerHeld || 0) + 1;
         }
       }
+      // りょくかさいぼうの使いどころの申告を辿る
+      // (2026-12-07、ベータ型ループ サイクル32で採用。宣言は
+      // src/relations.mjs の LEAFEON_ABILITY_USE): 山札が
+      // 基本草エネルギーをまだ渡せる可能性が無い場面では、
+      // 特性を使う手を集まりから外す (特性はつけずに番を
+      // 終えるだけになる)。サイクル31の名づけは鎖の申告の
+      // 中だけに届き、鎖が駆動しない判断では距離が特性を
+      // 選び続けていた (サイクル32の分類: 「山札に無いこと
+      // が分かる」空振り83回は全て鎖が駆動していない判断)。
+      // 使いどころは特性一般の申告なので、鎖の外側でも辿る。
+      let leafHeld = false;
+      if (LEAFEON_ABILITY_USE && variant.leafUse !== false && state.phase === 'main' && !state.pending
+        && pool.some(o => o.kind === 'useAbility' && o.ability === LEAFEON_ABILITY_USE.ability)) {
+        try {
+          const obsL = observe(state, seat);
+          const zonesL = readZones(obsL, deckTotalsFor(state, seat), roles);
+          if (!zonesL.deck.mayRemain(LEAFEON_ABILITY_USE.energy)) {
+            const narrowed = pool.filter(o => !(o.kind === 'useAbility' && o.ability === LEAFEON_ABILITY_USE.ability));
+            if (narrowed.length) {
+              pool = narrowed;
+              leafHeld = true;
+              stats.leafHeld = (stats.leafHeld || 0) + 1;
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // りょくかさいぼうの使いどころの申告の続きを辿る
+      // (2026-12-07、ベータ型ループ サイクル46で採用。宣言は
+      // src/relations.mjs の LEAFEON_ABILITY_USE の
+      // ruleHandFirst): 手貼りでレジドラゴVSTARを完成させ
+      // られる手が合法手にある場面では、特性を使う手を
+      // 集まりから外す。特性は使うと番が終わるので、手貼り
+      // で完成させればその番の攻撃が残る。鎖の側にも同じ
+      // 条件を足してある (chain-prototype のエネルギーの
+      // つながり、variant.leafHandFirst)。
+      let leafHandHeld = false;
+      if (LEAFEON_ABILITY_USE && variant.leafHandFirst !== false && state.phase === 'main' && !state.pending
+        && pool.some(o => o.kind === 'useAbility' && o.ability === LEAFEON_ABILITY_USE.ability)) {
+        try {
+          const obsH = observe(state, seat);
+          const pokesH = new Map([obsH.self.active, ...obsH.self.bench].filter(Boolean).map(p => [p.inst, p]));
+          const payableH = (pv, extraDef) => {
+            const es = extraDef ? [...pv.energies, extraDef] : pv.energies;
+            const us = unitsFromEnergyDefs(es.map(d => CARD_DEFS.get(d)), 'dragon');
+            return matchCostUnits(us, ['grass', 'grass', 'fire']);
+          };
+          const handCompletes = pool.some(o => {
+            if (o.kind !== 'attachEnergy') return false;
+            const t = pokesH.get(o.poke);
+            return !!t && t.def === 'regidrago-vstar' && !payableH(t)
+              && payableH(t, state.cards[o.card]?.def);
+          });
+          if (handCompletes) {
+            const narrowed = pool.filter(o => !(o.kind === 'useAbility' && o.ability === LEAFEON_ABILITY_USE.ability));
+            if (narrowed.length) {
+              pool = narrowed;
+              leafHandHeld = true;
+              stats.leafHandHeld = (stats.leafHandHeld || 0) + 1;
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // この番に届く連なりの使いどころの申告を辿る
+      // (2026-12-08、設計メモ winning-route-vocabulary から
+      // 組み込み。宣言は src/relations.mjs の ROUTE_CHAIN_USE、
+      // 道の申告と辿りは src/route-chains.mjs、盤面の読みは
+      // readRouteChainBoard): この番に攻撃手の欠けを
+      // 埋め切る連なりがある場面では、連なりの最初の手を
+      // 集まりに残す。連なりの最後が番を終える道の場面では、
+      // その道より前の手だけをここで決める (最初の手が
+      // 特性そのものの場面では辿らない — 特性の使いどころは
+      // 従来の申告が決める)。攻撃まで届く連なりがある場面
+      // では、この駆動は下の rulePass より先に立つ (申告の
+      // 先後は ROUTE_CHAIN_USE に宣言してある)。
+      // variant.routeChain === false で組み込み前のベータに
+      // 戻る (分岐検証用)。
+      let routeDrove = false;
+      let routeChainReading = null;
+      if (ROUTE_CHAIN_USE && variant.routeChain !== false && state.phase === 'main' && !state.pending) {
+        try {
+          routeChainReading = readRouteChainBoard(state, seat, roles, options);
+          const best = routeChainReading?.best;
+          const first = best?.trace.chain[0];
+          if (best && first && first.route !== 'leafeon-ability' && first.route !== 'kiai-wo-ireru') {
+            let narrowed = null;
+            if (first.route === 'attach-basic') {
+              narrowed = pool.filter(o => o.kind === 'attachEnergy' && o.poke === best.inst
+                && !!basicEnergyTypeOf(state.cards[o.card]?.def)
+                && best.trace.missing.includes(basicEnergyTypeOf(state.cards[o.card]?.def)));
+            } else if (first.route === 'attach-dde') {
+              narrowed = pool.filter(o => o.kind === 'attachEnergy' && o.poke === best.inst
+                && state.cards[o.card]?.def === 'double-dragon-energy');
+            } else if (first.route === 'kibana') {
+              narrowed = pool.filter(o => o.kind === 'playTrainer' && state.cards[o.card]?.def === 'raihan');
+            } else if (first.route === 'legacy-star') {
+              narrowed = pool.filter(o => o.kind === 'useAbility' && o.ability === 'レガシースター');
+            }
+            if (narrowed && narrowed.length && narrowed.length < pool.length) {
+              pool = narrowed;
+              routeDrove = true;
+              stats.routeDrove = (stats.routeDrove || 0) + 1;
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // 次の番に届く連なり (計画) の使いどころの申告を辿る
+      // (2026-12-10、設計メモ cross-turn-route-design から
+      // 組み込み。宣言は src/relations.mjs の ROUTE_PLAN_USE、
+      // 道の申告と辿りは src/cross-turn-chains.mjs の
+      // tracePlan、盤面の読みは readPlanBoard): この番に
+      // 届く連なりが無い場面で、計画 (次の番に届く連なり)
+      // がある場面では、計画の「この番に進める一手」の
+      // 最初の手を集まりに残す。計画同士の先後は tracePlan
+      // の側で壊れにくい順に並んでいる (readPlanBoard の
+      // best がその先頭)。計画の最初の一手が番を終える道
+      // (りょくかさいぼう・きあいをいれる) の場面では
+      // 辿らない — その手の使いどころは従来の申告が決める
+      // (連なりの組み込みと同じ扱い)。
+      // variant.plan === false で組み込み前のベータに戻る
+      // (分岐検証用)。
+      let planDrove = false;
+      let planReading = null;
+      if (ROUTE_PLAN_USE && variant.plan !== false && !routeDrove && state.phase === 'main' && !state.pending) {
+        try {
+          planReading = readPlanBoard(state, seat, roles, options, routeChainReading);
+          const best = planReading?.best;
+          const first = best?.plan.plan.thisTurnSteps[0];
+          if (best && first && first.route !== 'leafeon-ability' && first.route !== 'kiai-wo-ireru') {
+            const target = best.planTargetInst;
+            const missing = best.planTargetMissing || [];
+            let narrowed = null;
+            if (first.route === 'attach-basic') {
+              narrowed = pool.filter(o => o.kind === 'attachEnergy' && o.poke === target
+                && !!basicEnergyTypeOf(state.cards[o.card]?.def)
+                && missing.includes(basicEnergyTypeOf(state.cards[o.card]?.def)));
+            } else if (first.route === 'attach-dde') {
+              narrowed = pool.filter(o => o.kind === 'attachEnergy' && o.poke === target
+                && state.cards[o.card]?.def === 'double-dragon-energy');
+            } else if (first.route === 'kibana') {
+              narrowed = pool.filter(o => o.kind === 'playTrainer' && state.cards[o.card]?.def === 'raihan');
+            } else if (first.route === 'legacy-star') {
+              narrowed = pool.filter(o => o.kind === 'useAbility' && o.ability === 'レガシースター');
+            } else if (first.route === 'switch-active') {
+              narrowed = pool.filter(o => (o.kind === 'retreat' && o.poke === target)
+                || (o.kind === 'playTrainer' && (state.cards[o.card]?.def === 'guzma' || state.cards[o.card]?.def === 'prime-catcher')));
+            }
+            if (narrowed && narrowed.length && narrowed.length < pool.length) {
+              pool = narrowed;
+              planDrove = true;
+              stats.planDrove = (stats.planDrove || 0) + 1;
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // りょくかさいぼうの使いどころの申告の続きを辿る
+      // (2026-12-08、ベータ型ループ サイクル51で採用。宣言は
+      // src/relations.mjs の LEAFEON_ABILITY_USE の rulePass):
+      // その番に残っている手が番を終えるもの (番を終える・
+      // この特性・レガシースター) だけの場面では、未完成の
+      // レジドラゴの払える枠が特性の基本草で増える限り、
+      // 特性を使う手だけを集まりに残す。何もせず番を終える
+      // ことを選ばせない。山札が基本草を渡せる可能性が無い
+      // 場面では、上の leafUse の絞り込みで特性自体が
+      // 集まりから外れている。
+      let leafPassDrove = false;
+      if (LEAFEON_ABILITY_USE && variant.leafPass !== false && !routeDrove && !planDrove && state.phase === 'main' && !state.pending
+        && pool.some(o => o.kind === 'useAbility' && o.ability === LEAFEON_ABILITY_USE.ability)) {
+        try {
+          const onlyEnders = pool.every(o => o.kind === 'endTurn'
+            || (o.kind === 'useAbility' && (o.ability === LEAFEON_ABILITY_USE.ability || o.ability === 'レガシースター')));
+          if (onlyEnders) {
+            const obsP = observe(state, seat);
+            const zonesP = readZones(obsP, deckTotalsFor(state, seat), roles);
+            if (zonesP.deck.mayRemain(LEAFEON_ABILITY_USE.energy)) {
+              const coveredP = (es) => {
+                const us = unitsFromEnergyDefs(es.map(d => CARD_DEFS.get(d)), 'dragon');
+                const used = new Array(us.length).fill(false);
+                let m = 0;
+                for (const c of ['grass', 'grass', 'fire']) {
+                  let ix = us.findIndex((u, i2) => !used[i2] && u === c);
+                  if (ix < 0) ix = us.findIndex((u, i2) => !used[i2] && u === '*');
+                  if (ix < 0) continue;
+                  used[ix] = true; m++;
+                }
+                return m;
+              };
+              const grows = [obsP.self.active, ...obsP.self.bench].filter(Boolean)
+                .some(pv => (pv.def === 'regidrago-v' || pv.def === 'regidrago-vstar')
+                  && coveredP(pv.energies) < 3
+                  && coveredP([...pv.energies, 'basic-grass-energy']) > coveredP(pv.energies));
+              if (grows) {
+                const narrowed = pool.filter(o => o.kind === 'useAbility' && o.ability === LEAFEON_ABILITY_USE.ability);
+                if (narrowed.length) {
+                  pool = narrowed;
+                  leafPassDrove = true;
+                  stats.leafPassDrove = (stats.leafPassDrove || 0) + 1;
+                }
+              }
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // りょくかさいぼうの使いどころの申告の順序を辿る
+      // (2026-12-07、ベータ型ループ サイクル49で採用。宣言は
+      // src/relations.mjs の LEAFEON_ABILITY_USE の
+      // ruleOrder): 特性は使うと番が終わるので、その番の
+      // 最後に使う手。番を終えない用意 (進化・手貼り・
+      // グッズやサポート・ベンチに出す・どうぐ・にげる・
+      // 他の特性) が合法手に残っている場面では、特性を使う
+      // 手を集まりから外す。用意が済んだ後の判断では特性が
+      // 集まりに戻る。鎖の側にも同じ条件を足してある
+      // (chain-prototype のエネルギーのつながり、
+      // variant.leafOrder)。
+      let leafOrderHeld = false;
+      if (LEAFEON_ABILITY_USE && variant.leafOrder !== false && state.phase === 'main' && !state.pending
+        && pool.some(o => o.kind === 'useAbility' && o.ability === LEAFEON_ABILITY_USE.ability)) {
+        // サイクル50 (2026-12-07) で名づけた使いどころ
+        // (LEAFEON_ABILITY_USE の ruleOneShort): あと1単位で
+        // 払えるレジドラゴVSTARがいて特性の基本草で完成する
+        // 場面では、特性は順序の外 — この絞り込みはしない。
+        // 手貼りで完成させられる場面は上の leafHandFirst の
+        // 絞り込みが既に特性を外している。
+        let oneShortScene = false;
+        if (variant.leafOneShort !== false) {
+          try {
+            const obsO = observe(state, seat);
+            const payableO = (pv, extraDef) => {
+              const es = extraDef ? [...pv.energies, extraDef] : pv.energies;
+              const us = unitsFromEnergyDefs(es.map(d => CARD_DEFS.get(d)), 'dragon');
+              return matchCostUnits(us, ['grass', 'grass', 'fire']);
+            };
+            oneShortScene = [obsO.self.active, ...obsO.self.bench].filter(Boolean)
+              .some(pv => pv.def === 'regidrago-vstar' && !payableO(pv) && payableO(pv, 'basic-grass-energy'));
+          } catch { /* 申告が読めない場面では辿らない */ }
+        }
+        const PREP_KINDS = new Set(['evolve', 'attachEnergy', 'playTrainer', 'playPokemon', 'attachTool', 'retreat']);
+        const hasPrep = !oneShortScene && pool.some(o => PREP_KINDS.has(o.kind)
+          || (o.kind === 'useAbility' && o.ability !== LEAFEON_ABILITY_USE.ability));
+        if (hasPrep) {
+          const narrowed = pool.filter(o => !(o.kind === 'useAbility' && o.ability === LEAFEON_ABILITY_USE.ability));
+          if (narrowed.length) {
+            pool = narrowed;
+            leafOrderHeld = true;
+            stats.leafOrderHeld = (stats.leafOrderHeld || 0) + 1;
+          }
+        }
+      }
       // 手札の使い道の申告を辿る (2026-12-05、ベータ型ループ
       // サイクル7で採用): コストの取りで、手札のカードが
       // 「もう使えない」と申告しているカードが選択肢にあるなら、
@@ -6270,6 +6813,247 @@ export function becomingPolicyAgent(variant = {}) {
             if (canStillPick && narrowed.length && narrowed.length < pool.length) {
               pool = narrowed;
               useAvoided = true;
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // バトルサーチャーで取るサポートの使いどころの申告を辿る
+      // (2026-12-07、ベータ型ループ サイクル47で採用。宣言は
+      // src/relations.mjs の SEARCHER_PICK_USE): トラッシュから
+      // サポートだけを取る選び (候補が全てサポートの取り) では、
+      // その番に使う条件が満たされていないサポートを取る手を
+      // 集まりから外す。使う条件はカード自身の印刷とエンジン
+      // 自身の読みに合わせる (playableWhen と、対象ゾーンに
+      // 必要なカードがあることの requires)。他の候補が残る
+      // 場面だけに働く (取る手が何も残らない場面では辿らない)。
+      let searcherPickHeld = false;
+      if (SEARCHER_PICK_USE && variant.searcherPickUse !== false
+        && state.pending?.kind === 'selectCards' && state.pending.purpose === 'selectFromZone'
+        && state.pending.zone === 'trash' && (state.pending.dest || 'hand') === 'hand'
+        && pool.some(o => o.kind === 'selectPick')) {
+        try {
+          const candDefs = (state.pending.candidates || []).map(c => state.cards[c]?.def).filter(Boolean);
+          const allSupporters = candDefs.length > 0
+            && candDefs.every(d => CARD_DEFS.get(d)?.kind === 'supporter');
+          if (allSupporters) {
+            const unusable = (o) => {
+              if (o.kind !== 'selectPick') return false;
+              const d = CARD_DEFS.get(state.cards[o.card]?.def);
+              if (!d || d.kind !== 'supporter') return false;
+              if (d.playableWhen?.fx && !evalCondition(state, seat, d.playableWhen.fx)) return true;
+              if (d.requires?.fx === 'fx:condition.zoneHasCard' && d.requires.zone && d.requires.filter?.kind) {
+                const zoneCards2 = state.players[seat][d.requires.zone === 'trash' ? 'trash' : d.requires.zone] || [];
+                if (!zoneCards2.some(c => CARD_DEFS.get(state.cards[c]?.def)?.kind === d.requires.filter.kind)) return true;
+              }
+              return false;
+            };
+            if (pool.some(unusable)) {
+              const narrowed = pool.filter(o => !unusable(o));
+              const canStillPick = narrowed.some(o => o.kind === 'selectPick') || pool.some(o => o.kind === 'selectFinish');
+              if (canStillPick && narrowed.length && narrowed.length < pool.length) {
+                pool = narrowed;
+                searcherPickHeld = true;
+                stats.searcherPickHeld = (stats.searcherPickHeld || 0) + 1;
+              }
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // つける先の選びでも連なりを辿る (2026-12-08、
+      // ROUTE_CHAIN_USE): キバナ・アカマツ・特性などで
+      // エネルギーをつける先の選びでは、その1枚で完成する
+      // レジドラゴVSTARが候補にいれば、その体への手だけを
+      // 集まりに残す。鎖がこの選びに答えている場面でも、
+      // 完成する体への手は鎖の答えと両立する範囲で残る
+      // (集まりを完成する体への手に絞った上で、鎖の駆動は
+      // その内側で働く)。
+      let routeTargetDrove = false;
+      if (ROUTE_CHAIN_USE && variant.routeChain !== false
+        && state.pending?.kind === 'selectPoke' && state.pending.purpose === 'attachTarget') {
+        try {
+          const cardsT = state.pending.attachCards || (state.pending.attachCard ? [state.pending.attachCard] : []);
+          const energyDefT = cardsT.length ? state.cards[cardsT[0]]?.def : null;
+          if (energyDefT) {
+            const obsT = observe(state, seat);
+            const viewsT = new Map([obsT.self.active, ...obsT.self.bench].filter(Boolean).map(p => [p.inst, p]));
+            const payableT = (pv, extraDef) => {
+              const es = extraDef ? [...pv.energies, extraDef] : pv.energies;
+              const us = unitsFromEnergyDefs(es.map(d => CARD_DEFS.get(d)), 'dragon');
+              return matchCostUnits(us, ROUTE_COST_RYUMU);
+            };
+            const completing = pool.filter(o => {
+              if (o.kind !== 'selectPick') return false;
+              const pv = viewsT.get(o.poke);
+              return !!pv && pv.def === 'regidrago-vstar' && !payableT(pv) && payableT(pv, energyDefT);
+            });
+            if (completing.length && completing.length < pool.length) {
+              pool = completing;
+              routeTargetDrove = true;
+              stats.routeTargetDrove = (stats.routeTargetDrove || 0) + 1;
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // つける先の選びでも計画を辿る (2026-12-10、
+      // ROUTE_PLAN_USE): この番に届く連なりが無く (上の
+      // routeTargetDrove が立たなかった場面)、計画の
+      // 攻撃手が候補にいて、つけるエネルギーがその体の
+      // 欠けに合う場面では、計画の攻撃手への手だけを
+      // 集まりに残す (付け先の先取り — 設計メモ §3)。
+      let planTargetDrove = false;
+      if (ROUTE_PLAN_USE && variant.plan !== false && !routeTargetDrove
+        && state.pending?.kind === 'selectPoke' && state.pending.purpose === 'attachTarget') {
+        try {
+          const cardsPT = state.pending.attachCards || (state.pending.attachCard ? [state.pending.attachCard] : []);
+          const energyDefPT = cardsPT.length ? state.cards[cardsPT[0]]?.def : null;
+          if (energyDefPT) {
+            const rpPT = readPlanBoard(state, seat, roles, options);
+            const bestPT = rpPT?.best;
+            if (bestPT) {
+              const tPT = basicEnergyTypeOf(energyDefPT);
+              const serves = energyDefPT === 'double-dragon-energy' || (!!tPT && (bestPT.planTargetMissing || []).includes(tPT));
+              if (serves) {
+                const narrowed = pool.filter(o => o.kind === 'selectPick' && o.poke === bestPT.planTargetInst);
+                if (narrowed.length && narrowed.length < pool.length) {
+                  pool = narrowed;
+                  planTargetDrove = true;
+                  stats.planTargetDrove = (stats.planTargetDrove || 0) + 1;
+                }
+              }
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // レガシースターの取り戻しでも連なりを辿る
+      // (2026-12-08、ROUTE_CHAIN_USE): トラッシュから手札に
+      // 戻す選びで、候補にサポート以外のカードが混ざって
+      // いる場面 (= バトルサーチャーの選びではない) では、
+      // 戻したエネルギーで連なりが届くようになる取りを
+      // 優先する。既に選んだ分で連なりが届いている場面
+      // では辿らない。
+      let routePickDrove = false;
+      if (ROUTE_CHAIN_USE && variant.routeChain !== false
+        && state.pending?.kind === 'selectCards' && state.pending.purpose === 'selectFromZone'
+        && state.pending.zone === 'trash' && (state.pending.dest || 'hand') === 'hand') {
+        try {
+          const candDefsP = (state.pending.candidates || []).map(c => state.cards[c]?.def).filter(Boolean);
+          const notSearcher = candDefsP.some(d => CARD_DEFS.get(d)?.kind !== 'supporter');
+          if (notSearcher) {
+            const rcP = readRouteChainBoard(state, seat, roles, options);
+            const targetP = (rcP?.attackers || [])
+              .filter(a => a.trace.kind !== '届く')
+              .sort((a, b) => a.missing.length - b.missing.length || (b.active - a.active))[0];
+            if (targetP) {
+              const chosenDefsP = (state.pending.chosen || []).map(c => state.cards[c]?.def).filter(Boolean);
+              const testTrace = (extraDefs) => {
+                const sit = {
+                  ...targetP.sit,
+                  handBasics: [...targetP.sit.handBasics],
+                  trashBasics: [...targetP.sit.trashBasics],
+                  rights: { ...targetP.sit.rights, vstar: false },
+                };
+                for (const d of extraDefs) {
+                  const t = basicEnergyTypeOf(d);
+                  if (t) {
+                    sit.handBasics.push(t);
+                    const ix = sit.trashBasics.indexOf(t);
+                    if (ix >= 0) sit.trashBasics.splice(ix, 1);
+                  } else if (d === 'double-dragon-energy') sit.handDde += 1;
+                }
+                return traceRouteChain(sit);
+              };
+              if (testTrace(chosenDefsP).kind !== '届く') {
+                const completingPicks = pool.filter(o => {
+                  if (o.kind !== 'selectPick') return false;
+                  const d = state.cards[o.card]?.def;
+                  if (!basicEnergyTypeOf(d) && d !== 'double-dragon-energy') return false;
+                  return testTrace([...chosenDefsP, d]).kind === '届く';
+                });
+                if (completingPicks.length) {
+                  pool = completingPicks;
+                  routePickDrove = true;
+                  stats.routePickDrove = (stats.routePickDrove || 0) + 1;
+                }
+              }
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // レガシースターの取り戻しでも計画を辿る
+      // (2026-12-10、ROUTE_PLAN_USE): この番に届く連なりが
+      // 戻す取りでは立たない場面 (上の routePickDrove が
+      // 立たなかった場面) では、戻したエネルギーで次の番に
+      // 届く連なり (計画) が立つ取りを優先する。既に選んだ
+      // 分で計画が立っている場面では辿らない。
+      let planPickDrove = false;
+      if (ROUTE_PLAN_USE && variant.plan !== false && !routePickDrove
+        && state.pending?.kind === 'selectCards' && state.pending.purpose === 'selectFromZone'
+        && state.pending.zone === 'trash' && (state.pending.dest || 'hand') === 'hand') {
+        try {
+          const candDefsPP = (state.pending.candidates || []).map(c => state.cards[c]?.def).filter(Boolean);
+          const notSearcherPP = candDefsPP.some(d => CARD_DEFS.get(d)?.kind !== 'supporter');
+          if (notSearcherPP) {
+            const rpPP = readPlanBoard(state, seat, roles, options);
+            const entriesPP = (rpPP?.attackers || []).filter(a => a.planSit);
+            if (entriesPP.length) {
+              const chosenDefsPP = (state.pending.chosen || []).map(c => state.cards[c]?.def).filter(Boolean);
+              const testPlan = (entry, extraDefs) => {
+                const sit = {
+                  ...entry.planSit,
+                  handBasics: [...entry.planSit.handBasics],
+                  trashBasics: [...entry.planSit.trashBasics],
+                  handDde: entry.planSit.handDde || 0,
+                  trashDde: entry.planSit.trashDde || 0,
+                  rights: { ...entry.planSit.rights, vstar: false },
+                };
+                for (const d of extraDefs) {
+                  const t = basicEnergyTypeOf(d);
+                  if (t) {
+                    sit.handBasics.push(t);
+                    const ix = sit.trashBasics.indexOf(t);
+                    if (ix >= 0) sit.trashBasics.splice(ix, 1);
+                  } else if (d === 'double-dragon-energy') { sit.handDde += 1; if (sit.trashDde > 0) sit.trashDde -= 1; }
+                }
+                return tracePlan(sit);
+              };
+              const planStands = (extraDefs) => entriesPP.some(e => testPlan(e, extraDefs).kind !== '届かない');
+              if (!planStands(chosenDefsPP)) {
+                const planPicks = pool.filter(o => {
+                  if (o.kind !== 'selectPick') return false;
+                  const d = state.cards[o.card]?.def;
+                  if (!basicEnergyTypeOf(d) && d !== 'double-dragon-energy') return false;
+                  return planStands([...chosenDefsPP, d]);
+                });
+                if (planPicks.length) {
+                  pool = planPicks;
+                  planPickDrove = true;
+                  stats.planPickDrove = (stats.planPickDrove || 0) + 1;
+                }
+              }
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // キバナでつけるエネルギーの選びでも連なりを辿る
+      // (2026-12-08、ROUTE_CHAIN_USE): トラッシュの基本
+      // エネルギーからつける1枚を選ぶ場面では、攻撃手の
+      // 欠けに合うタイプを優先する。
+      let routeKibanaPickDrove = false;
+      if (ROUTE_CHAIN_USE && variant.routeChain !== false
+        && state.pending?.kind === 'selectCards' && state.pending.purpose === 'attachFromTrash') {
+        try {
+          const rcK = readRouteChainBoard(state, seat, roles, options);
+          const targetK = (rcK?.attackers || [])
+            .filter(a => a.missing.length)
+            .sort((a, b) => a.missing.length - b.missing.length || (b.active - a.active))[0];
+          if (targetK) {
+            const matching = pool.filter(o => o.kind === 'selectPick'
+              && !!basicEnergyTypeOf(state.cards[o.card]?.def)
+              && targetK.missing.includes(basicEnergyTypeOf(state.cards[o.card]?.def)));
+            if (matching.length && matching.length < pool.length) {
+              pool = matching;
+              routeKibanaPickDrove = true;
+              stats.routeKibanaPickDrove = (stats.routeKibanaPickDrove || 0) + 1;
             }
           }
         } catch { /* 申告が読めない場面では辿らない */ }
@@ -6340,7 +7124,22 @@ export function becomingPolicyAgent(variant = {}) {
       }
       // 段2の数え上げ用の読み出し口 (振る舞いは変えない):
       // この判断で「進められる」と答えた手の集まりと、選んだ手。
-      agentFn.lastDecision = { tied: tied.map(s => s.o.id), chosen: finalChoice.id, drove, silent: isSilent, useDrove, useAvoided, leadDrove, chainBlockedBy, dashDrove, facingDrove, rangerHeld };
+      agentFn.lastDecision = { tied: tied.map(s => s.o.id), chosen: finalChoice.id, drove, silent: isSilent, useDrove, useAvoided, leadDrove, chainBlockedBy, dashDrove, facingDrove, rangerHeld, leafHeld,
+        routeChain: routeChainReading ? {
+          exists: !!routeChainReading.best,
+          kind: routeChainReading.best ? routeChainReading.best.trace.kind : null,
+          attackAfter: routeChainReading.best ? routeChainReading.best.trace.attackAfter : null,
+          firstRoute: routeChainReading.best?.trace.chain[0]?.route || null,
+          chosenInChain: routeChainReading.best ? routeStepMatches(finalChoice, state, routeChainReading.best) : false,
+          drove: routeDrove,
+        } : null,
+        plan: planReading ? {
+          exists: !!planReading.best,
+          fragile: planReading.best ? planReading.best.plan.plan.fragility.fragile : null,
+          firstRoute: planReading.best?.plan.plan.thisTurnSteps[0]?.route || null,
+          chosenAdvances: planReading.best ? planStepMatches(finalChoice, state, planReading.best) : false,
+          drove: planDrove,
+        } : null };
       return finalChoice;
     } catch {
       stats.exceptions++;

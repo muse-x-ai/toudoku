@@ -564,10 +564,105 @@ export const SUPPLY_CHAIN = {
           if (!target || !REGI_LINE.has(target.def)) return false;
           const eDef = def;
           if (!eDef) return false;
+          // サイクル42 (2026-12-07) で名づけた: その1枚で
+          // 払えるようになる進化した主力が場にいる場面では、
+          // 手貼りを別の先に使う手は、このつながりを進めない。
+          // 手貼りは1ターンに1枚だけで、その1枚が別の先に
+          // 使われると、払えるようになるはずの主力はその番は
+          // 払えないままになる。数え上げ (サイクル42の分類):
+          // 物差し相手の組み立て200戦で、手貼り615回のうち
+          // この形は37回 (付け先が進化前の体26回・進化した
+          // 主力11回・それ以外はこの行より前で既に答えの外)。
+          // 名づけ後の数え直しでは2回に減った。
+          if (ctx.chainOpts?.completeFirst !== false) {
+            const targetPays = target.def === 'regidrago-vstar'
+              && coveredSlots([...target.energies, eDef]) >= 3;
+            if (!targetPays && ctx.field.some(pv => pv.inst !== target.inst
+              && pv.def === 'regidrago-vstar'
+              && coveredSlots(pv.energies) < 3
+              && coveredSlots([...pv.energies, eDef]) >= 3)) return false;
+          }
           return coveredSlots([...target.energies, eDef]) > coveredSlots(target.energies);
         }
         if (o.kind === 'useAbility') {
-          return o.ability === 'りょくかさいぼう' || o.ability === 'みどりのまい';
+          if (o.ability === 'りょくかさいぼう') {
+            // サイクル31 (2026-12-07) で名づけた: この特性が
+            // エネルギーのつながりを進めるのは、山札が基本草
+            // エネルギーをまだ渡せる可能性があるときだけ。
+            // 見える場所 (手札・トラッシュ・場・ロストゾーン) に
+            // 基本草が全数そろっている場面では山札に草は残って
+            // おらず、特性はつけずに番を終えるだけになる —
+            // その使用はつながりを進めない。数え上げ
+            // (サイクル31の分類): 使用242回のうち空振りが
+            // 153回、うち114回はこの形だった。
+            if (ctx.chainOpts?.leafDeck === false) return true;
+            if (!ctx.zones.deck.mayRemain('basic-grass-energy')) return false;
+            // サイクル32 (2026-12-07) で名づけた: 先のレジドラゴ
+            // について、基本草で払える枠が増える場面だけが、
+            // このつながりを進める。枠が既に草で埋まっている
+            // 先 (りゅうむそうの残りの枠が炎だけの [草草] 等)
+            // では、特性で草を重ねても攻撃には届かず、番が
+            // 終わるだけになる。手貼りの答え (この advances の
+            // attachEnergy の行) と、経由でリーフィアVを取りに
+            // 行く答え (下の leafeon-v の行) には同じ条件が
+            // 既にあったが、特性を直接使う行にだけ無かった。
+            // 数え上げ (サイクル32の分類): 特性でレジドラゴに
+            // ついた66回のうち、枠が増えなかったのは3回で、
+            // 3回とも [草草] に草を重ねた形だった。
+            if (ctx.chainOpts?.leafCover === false) return true;
+            if (!lead) return false;
+            // サイクル46 (2026-12-07) で名づけた: 手貼りで
+            // レジドラゴVSTARを完成させられる手が合法手に
+            // ある場面では、特性はこのつながりを進めない
+            // (使いどころの申告 LEAFEON_ABILITY_USE の
+            // ruleHandFirst と同じ線。特性は使うと番が
+            // 終わるので、手貼りで完成させればその番の
+            // 攻撃が残る)。
+            if (ctx.chainOpts?.leafHandFirst !== false) {
+              const handCompletes = (ctx.options || []).some(o2 => {
+                if (o2.kind !== 'attachEnergy') return false;
+                const t = ctx.field.find(pv => pv.inst === o2.poke);
+                return !!t && t.def === 'regidrago-vstar'
+                  && coveredSlots(t.energies) < 3
+                  && coveredSlots([...t.energies, ctx.defOfOption(o2)]) >= 3;
+              });
+              if (handCompletes) return false;
+            }
+            // サイクル50 (2026-12-07) で名づけた: 先のレジドラゴ
+            // VSTARがあと1単位でりゅうむそうを払えて、特性の
+            // 基本草で完成する場面では、特性はその体を完成させる
+            // 届けそのもので、順序の線 (サイクル49) の外で答える。
+            // 残っている用意はその体を完成させない手ばかりで、
+            // 順序を守っても完成は特性にしか無く、ベータは用意も
+            // 特性も選ばず番を終えていた。数え上げ (サイクル50の
+            // 分類): 場面83番のうち、特性を使ったのは4番、他の
+            // 届けで埋まったのが16番、攻撃したのが21番で、
+            // 残り42番はその体に何も届かず攻撃も無く終わった
+            // (パイロット戦でも種777223011の5・7・9ターン目に
+            // 同じ姿)。手貼りで完成させられる場面は手貼りが先
+            // (サイクル46の線はこの行より上で既に効いている)。
+            if (ctx.chainOpts?.leafOneShort !== false && lead
+              && lead.pv.def === 'regidrago-vstar'
+              && coveredSlots(lead.pv.energies) === 2
+              && coveredSlots([...lead.pv.energies, 'basic-grass-energy']) >= 3) {
+              return true;
+            }
+            // サイクル49 (2026-12-07) で名づけた: 番を終える
+            // 特性は、その番の最後に使う手 (使いどころの申告
+            // LEAFEON_ABILITY_USE の ruleOrder と同じ線)。
+            // 番を終えない用意 (進化・手貼り・グッズやサポート・
+            // ベンチに出す・どうぐ・にげる・他の特性) が合法手に
+            // 残っている場面では、特性はまだこのつながりを
+            // 進めない。用意が済んだ後の判断で、改めて答える。
+            if (ctx.chainOpts?.leafOrder !== false) {
+              const PREP_KINDS = new Set(['evolve', 'attachEnergy', 'playTrainer', 'playPokemon', 'attachTool', 'retreat']);
+              const hasPrep = (ctx.options || []).some(o2 => o2.id !== o.id
+                && (PREP_KINDS.has(o2.kind) || (o2.kind === 'useAbility' && o2.ability !== 'りょくかさいぼう')));
+              if (hasPrep) return false;
+            }
+            return coveredSlots([...lead.pv.energies, 'basic-grass-energy']) > coveredSlots(lead.pv.energies);
+          }
+          return o.ability === 'みどりのまい';
         }
         if (o.kind === 'playTrainer') {
           if (def === 'akamatsu' || def === 'raihan') return true;
@@ -618,6 +713,38 @@ export const SUPPLY_CHAIN = {
               coveredSlots([...lead.pv.energies, d]) > coveredSlots(lead.pv.energies));
             if (!alreadyCovering) return true;
             return ctx.tr.player.attach === 'can';
+          }
+          // トラッシュから取る選び (2026-12-07、ベータ型ループの
+          // サイクル41で名づけた): レガシースターの取り戻しの
+          // ように、トラッシュから手札へ取る選びに出ている
+          // エネルギーが、先のレジドラゴの足りない枠を埋める
+          // ものなら、その取りはこのつながりを進める (サイクル1
+          // の山札から取る選びと同じ作法で、手貼り権が残って
+          // いることが条件 — 手札に来ても、このターンに届け
+          // られなければ進んだことにならない)。埋めるエネル
+          // ギーが既に選ばれている場合は、このターンの届けは
+          // その1枚で担われるので、続く取りは進めない (手貼り
+          // は1ターンに1枚だけ)。数え上げ (サイクル41の分類):
+          // 物差し相手の組み立て200戦で、進化した主力に欠けが
+          // あり手貼りが残りトラッシュにエネルギーがあった
+          // レガシースターの取り戻し43場面のうち、エネルギーを
+          // 1枚も取り戻さなかったのは28場面だった。
+          if (ctx.pending?.purpose === 'selectFromZone' && ctx.pending?.zone === 'trash'
+            && (ctx.pending?.dest || 'hand') === 'hand') {
+            if (ctx.chainOpts?.legacyTake === false) return false;
+            if (!lead || !def) return false;
+            const k = CARD_DEFS.get(def)?.kind;
+            if (k !== 'basicEnergy' && k !== 'specialEnergy') return false;
+            if (ctx.tr.player.attach !== 'can') return false;
+            const chosenDefs = (ctx.pending.chosen || [])
+              .map(c => ctx.state?.cards[c]?.def).filter(Boolean);
+            const alreadyCovering = chosenDefs.some(d => {
+              const kd = CARD_DEFS.get(d)?.kind;
+              return (kd === 'basicEnergy' || kd === 'specialEnergy')
+                && coveredSlots([...lead.pv.energies, d]) > coveredSlots(lead.pv.energies);
+            });
+            if (alreadyCovering) return false;
+            return coveredSlots([...lead.pv.energies, def]) > coveredSlots(lead.pv.energies);
           }
           // 山札から取る選び (2026-12-05、ベータ型ループの
           // サイクル1で名づけた): 一番手前の欠けがエネルギーの
@@ -688,6 +815,11 @@ export const SUPPLY_CHAIN = {
             // ベンチに空きがあるなら進める。
             if (def === 'leafeon-v') {
               if (coveredSlots([...lead.pv.energies, 'basic-grass-energy']) <= coveredSlots(lead.pv.energies)) return false;
+              // サイクル31: 経由の先も同じ申告。山札に基本草が
+              // 残っている可能性がなければ、特性で届く道は無く、
+              // リーフィアVを取りに行く手はこのつながりを
+              // 進めない。
+              if (ctx.chainOpts?.leafDeck !== false && !ctx.zones.deck.mayRemain('basic-grass-energy')) return false;
               if (ctx.field.some(pv => pv.def === 'leafeon-v')) return false;
               if (dest === 'hand' && ctx.state
                 && ctx.state.players[ctx.seat].bench.length >= benchLimit(ctx.state, ctx.seat)) return false;
@@ -748,14 +880,14 @@ export const SUPPLY_CHAIN = {
 // 辿り方 — なりたい形を宣言し、鎖を手前から辿る
 // ============================================================
 
-export function readChain(state, seat, roles, totals) {
+export function readChain(state, seat, roles, totals, opts = {}) {
   const obs = observe(state, seat);
   const tr = translateBoard(obs, roles);
   const zones = readZones(obs, totals, roles);
   const field = [obs.self.active, ...obs.self.bench].filter(Boolean);
   const ctx = {
     obs, tr, zones, roles, field,
-    state, seat,
+    state, seat, chainOpts: opts,
     options: legalOptions(state),
     pending: state.pending || null,
     defOfOption: (o) => {
@@ -795,8 +927,8 @@ export function tupleAdvanced(before, after) {
 
 // 宣言した形から辿る: 一番手前の未成立のつながりを特定し、
 // 今の合法手の中でそのつながりを進める手を返す。
-export function traceChain(state, seat, roles, totals) {
-  const reading = readChain(state, seat, roles, totals);
+export function traceChain(state, seat, roles, totals, opts = {}) {
+  const reading = readChain(state, seat, roles, totals, opts);
   const options = reading.ctx.options;
   if (!reading.front) return { ...reading, moves: [], alsoAdvance: {}, laterMoves: [], laterLink: null };
   const frontLink = reading.front.link;

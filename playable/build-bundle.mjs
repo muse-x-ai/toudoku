@@ -46,6 +46,8 @@ copyFlat('src/engine.mjs', 'engine.mjs'); // already imports './cards.mjs' and '
 copyFlat('src/invariants.mjs', 'invariants.mjs');
 copyFlat('src/replay.mjs', 'replay.mjs');
 copyFlat('src/relations.mjs', 'relations.mjs');
+copyFlat('src/route-chains.mjs', 'route-chains.mjs'); // pure module, no imports
+copyFlat('src/cross-turn-chains.mjs', 'cross-turn-chains.mjs'); // imports './route-chains.mjs' (same flat name)
 copyFlat('src/chain-prototype.mjs', 'chain-prototype.mjs', [["from '../harness.mjs'", "from './harness.mjs'"]]);
 
 // ---- harness.mjs: imports flattened, training deck inlined ----
@@ -57,6 +59,8 @@ h = h.replace("from './src/engine.mjs'", "from './engine.mjs'")
      .replace("from './src/replay.mjs'", "from './replay.mjs'")
      .replace("from './src/rng.mjs'", "from './rng.mjs'")
      .replace("from './src/relations.mjs'", "from './relations.mjs'")
+     .replace("from './src/route-chains.mjs'", "from './route-chains.mjs'")
+     .replace("from './src/cross-turn-chains.mjs'", "from './cross-turn-chains.mjs'")
      .replace("from './src/chain-prototype.mjs'", "from './chain-prototype.mjs'");
 h = h.replace(/^import deckJson from .*$/m,
   `const deckJson = ${JSON.stringify(trainingDeck)};`);

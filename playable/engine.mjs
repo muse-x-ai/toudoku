@@ -1972,9 +1972,16 @@ function dealDamage(state, srcSeat, targetInst, amount, opts = {}) {
   if (!opts.ignoreEffects) {
     if (td.tera && opts.bench) return 0; // Tera: no attack damage while Benched
     // shield (おんみつひこう): covers exactly the opponent's next turn,
-    // counted in the opponent's own turns (extra turns do not extend it)
+    // counted in the opponent's own turns (extra turns do not extend it).
+    // The counter alone stays at +1 through the owner's following turn,
+    // so the window must also require that the opponent is the turn
+    // player — otherwise the shield leaks into the owner's own turn
+    // (e.g. it would eat the recoil of the owner's own copied attack,
+    // 差異#41).
+    const shieldWindow = !!pk.shield && state.current === 1 - owner
+      && state.players[1 - owner].turnsTaken === pk.shield.oppTurnsAtSet + 1;
     if (pk.shield && pk.shield.kind === 'noDamageFromBasics'
-      && state.players[1 - owner].turnsTaken === pk.shield.oppTurnsAtSet + 1) {
+      && shieldWindow) {
       const ad = opts.attackerPoke && state.pokes[opts.attackerPoke] ? pokeDef(state, state.pokes[opts.attackerPoke]) : null;
       if (ad && ad.stage === 'basic') return 0;
     }
@@ -1982,7 +1989,7 @@ function dealDamage(state, srcSeat, targetInst, amount, opts = {}) {
     // takes from attacks during the opponent's next turn is reduced by
     // 80 (applied after Weakness/Resistance, per the printed timing).
     if (pk.shield && pk.shield.kind === 'damageReduction'
-      && state.players[1 - owner].turnsTaken === pk.shield.oppTurnsAtSet + 1) {
+      && shieldWindow) {
       dmg = Math.max(0, dmg - pk.shield.amount);
       if (dmg <= 0) return 0;
     }
