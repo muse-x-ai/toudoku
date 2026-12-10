@@ -6042,6 +6042,12 @@ export function readRouteChainBoard(state, seat, roles, options) {
   // 場にいることだけで読む)。
   const leafeonOnField = field.some(pv => pv.def === 'leafeon-v')
     && (!options || options.some(o => o.kind === 'useAbility' && o.ability === 'りょくかさいぼう'));
+  // レガシースターがこの番ほんとうに使えるか: VSTARパワーの
+  // 権利が残っていても、頂への雪道で特性が消えている場面では
+  // 合法手に出ない。りょくかさいぼうと同じ作法で、合法手が
+  // 手渡しされている読みでは合法手に出ていることで読む
+  // (2026-12-10、種20200053 手数82 の実例で切り分け)。
+  const legacyStarUsable = !options || options.some(o => o.kind === 'useAbility' && o.ability === 'レガシースター');
   const baseSit = {
     cost: ROUTE_COST_RYUMU,
     handBasics, handDde, deckHasGrass, trashBasics, trashDde,
@@ -6049,7 +6055,7 @@ export function readRouteChainBoard(state, seat, roles, options) {
     rights: {
       attach: !P.energyAttached,
       supporter: !P.supporterUsed,
-      vstar: !P.vstarUsed && P.deck.length > 0,
+      vstar: !P.vstarUsed && P.deck.length > 0 && legacyStarUsable,
     },
     attackerIsDragon: true,
     canTenNoSakebi: false,
