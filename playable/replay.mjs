@@ -92,6 +92,24 @@ export function replayLog(log) {
         P.active = ev.into;
         break;
       }
+      case 'pokemon.swapWithTrash': {
+        // ネジキ: the in-play record (damage / status / energies / tool)
+        // is inherited by the Pokémon coming from the trash; the one
+        // going out (and anything under it) goes to the trash.
+        const P = S.players[ev.seat];
+        const rec = S.pokes[ev.out];
+        const ti = P.trash.indexOf(ev.into);
+        if (ti >= 0) P.trash.splice(ti, 1);
+        for (const c of rec.stack) P.trash.push(c);
+        rec.stack = [ev.into];
+        rec.inst = ev.into;
+        rec.dead = false;
+        delete S.pokes[ev.out];
+        S.pokes[ev.into] = rec;
+        if (ev.spot === 'active') P.active = ev.into;
+        else P.bench[P.bench.indexOf(ev.out)] = ev.into;
+        break;
+      }
       case 'pokemon.evolve':
         // stack order already fixed by the preceding card.move; def follows stack top
         break;

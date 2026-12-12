@@ -5,7 +5,7 @@ import { CARD_DEFS } from './cards.mjs';
 import { checkInvariants } from './invariants.mjs';
 import { replayLog, diffProjections } from './replay.mjs';
 import { rngNext, shuffleInPlace } from './rng.mjs';
-import { traceEnergyScore, OPENING_SHAPE, GAME_SHAPE, OPPONENT_READING, ITEM_LOCK, traceDeclaredPlace, traceDeclaredPlaces, ATTACKER_STANDING, SETUP_LEAD, DASH_PRESENCE, STADIUM_FACING, RANGER_USE, LEAFEON_ABILITY_USE, SEARCHER_PICK_USE, ROUTE_CHAIN_USE, ROUTE_PLAN_USE } from './relations.mjs';
+import { traceEnergyScore, OPENING_SHAPE, GAME_SHAPE, OPPONENT_READING, ITEM_LOCK, traceDeclaredPlace, traceDeclaredPlaces, ATTACKER_STANDING, SETUP_LEAD, DASH_PRESENCE, STADIUM_FACING, RANGER_USE, LEAFEON_ABILITY_USE, SEARCHER_PICK_USE, ROUTE_CHAIN_USE, ROUTE_PLAN_USE, ACTIVE_GUARD_USE } from './relations.mjs';
 import { traceChain, deckTotalsFor, readZones, declareHandUses, declareCandidateUse } from './chain-prototype.mjs';
 import { traceRouteChain } from './route-chains.mjs';
 import { tracePlan } from './cross-turn-chains.mjs';
@@ -6229,6 +6229,89 @@ export function planStepMatches(option, state, entry) {
   });
 }
 
+// ============================================================
+// バトル場を守る手 — 盤面からの読み (アダプタ)
+// (2026-12-10、申告は src/relations.mjs の ACTIVE_GUARD_USE、
+// 第1周の観戦レビュー「言葉がなかった」の塊2)
+//
+// バトル場の体が次の相手の番に倒される見込みかどうかを、
+// 公開情報だけで読む:
+//   - 脅威: 相手のバトル場が払えるワザの最大ダメージ
+//     (readOpponentBeings の読み — 相手の場とトラッシュは
+//     公開情報。自分のバトル場に対する合成ダメージ)。
+//     相手のベンチの攻撃手は数えない (前に出る手段と
+//     次の番の引きに依存する)。
+//   - その体のワザでは相手のバトル場を倒せないこと:
+//     自分のバトル場が払えるワザ (レジドラゴVSTAR は
+//     りゅうむそうの借り先を含む) の最大ダメージが、
+//     相手のバトル場の残りHPに届かない。
+// 形が立つのは: バトル場の体がサイド2枚以上、脅威が
+// 残りHP以上、その体では相手を倒せない、ベンチに下げる
+// 先がいる、にげる手が合法手に残っている場面。
+// 戻り値: 形が立てば { activeInst, activeDef, remain,
+// threat, threatAttack, maxDamage, oppRemain }、
+// 立たなければ null。
+// ============================================================
+export function readGuardBoard(state, seat, options) {
+  const obs = observe(state, seat);
+  const A = obs.self.active;
+  if (!A) return null;
+  const aDef = CARD_DEFS.get(A.def);
+  if (!aDef || (aDef.prizes || 1) < 2) return null;
+  if (!obs.self.bench.length) return null;
+  if (!options || !options.some(o => o.kind === 'retreat')) return null;
+  const oppA = obs.opponent.active;
+  if (!oppA) return null;
+  // 脅威 (相手のバトル場が払えるワザの最大ダメージ)
+  const oppBeings = readOpponentBeings(obs);
+  const oppActive = oppBeings.beings.find(b => b.inst === oppA.inst);
+  if (!oppActive || !oppActive.attacks.length) return null;
+  let threat = 0, threatAttack = null;
+  for (const a of oppActive.attacks) {
+    const v = a.damageVsActive && typeof a.damageVsActive === 'object' ? a.damageVsActive.total : a.damageVsActive;
+    const dmg = Number.isFinite(v) ? v : (a.damage || 0);
+    if (dmg > threat) { threat = dmg; threatAttack = a.name; }
+  }
+  const remain = A.hp - A.damage;
+  if (!(threat > 0 && threat >= remain)) return null;
+  // 自分のバトル場が払えるワザの最大ダメージ (相手の
+  // バトル場に対して)。倒せるなら脅威は攻撃で消えるので
+  // 守りは立たない。
+  const d = CARD_DEFS.get(A.def);
+  const oppActiveDef = CARD_DEFS.get(oppA.def);
+  const us = unitsFromEnergyDefs((A.energies || []).map(e => CARD_DEFS.get(e)), d.type);
+  let maxDamage = 0;
+  for (const a of d.attacks || []) {
+    if (a.gx && obs.self.gxUsed) continue;
+    if (!matchCostUnits(us, a.cost || [])) continue;
+    maxDamage = Math.max(maxDamage, composeAttackDamage(A, a, oppActiveDef).total);
+  }
+  if (A.def === 'regidrago-vstar' && matchCostUnits(us, BECOME_RYUMU_COST)) {
+    for (const t of obs.self.trash) {
+      const dd = CARD_DEFS.get(t.def);
+      if (dd && dd.kind === 'pokemon' && dd.type === 'dragon') {
+        for (const a of dd.attacks || []) {
+          if (a.gx && obs.self.gxUsed) continue;
+          maxDamage = Math.max(maxDamage, composeAttackDamage(A, a, oppActiveDef).total);
+        }
+      }
+    }
+  }
+  const oppRemain = oppActive.remain;
+  if (maxDamage >= oppRemain) return null;
+  return {
+    activeInst: A.inst, activeDef: A.def, remain, threat, threatAttack,
+    maxDamage, oppRemain,
+  };
+}
+
+// 選んだ手が、守りの手 (バトル場を引っ込めるにげる) か
+// どうか (数え上げ用。宣言の側の事実として読む)。
+export function guardStepMatches(option, state, reading) {
+  if (!option || !reading) return false;
+  return option.kind === 'retreat';
+}
+
 export function becomingPolicyAgent(variant = {}) {
   const SAMPLES = variant.samples ?? 3;
   const EPS = 1.5;
@@ -6668,6 +6751,34 @@ export function becomingPolicyAgent(variant = {}) {
               pool = narrowed;
               planDrove = true;
               stats.planDrove = (stats.planDrove || 0) + 1;
+            }
+          }
+        } catch { /* 申告が読めない場面では辿らない */ }
+      }
+      // バトル場を守る手の申告を辿る (2026-12-10、ループ
+      // 再開・第1周の観戦レビュー塊2から組み込み。宣言は
+      // src/relations.mjs の ACTIVE_GUARD_USE、盤面の読みは
+      // readGuardBoard): バトル場の体 (サイド2枚以上) が
+      // 次の相手の番に倒される見込みで、その体のワザでは
+      // 相手のバトル場を倒せない場面では、その体で攻撃する
+      // 手と番を終える手を集まりから外す。用意は残るので、
+      // 番の用意を済ませてから引っ込める形になる (にげる
+      // だけに絞る形は、番の最初の判断で発動して用意を
+      // 潰すことが分岐の確かめで分かったため取らない)。
+      // 連なりと計画が先に立つ (そのどちらも駆動して
+      // いない場面でだけ辿る)。
+      // variant.guard === false で組み込み前のベータに戻る
+      // (分岐検証用)。
+      let guardDrove = false;
+      if (ACTIVE_GUARD_USE && variant.guard !== false && !routeDrove && !planDrove && state.phase === 'main' && !state.pending) {
+        try {
+          const guard = readGuardBoard(state, seat, options);
+          if (guard) {
+            const narrowed = pool.filter(o => o.kind !== 'attack' && o.kind !== 'endTurn');
+            if (narrowed.length && narrowed.length < pool.length) {
+              pool = narrowed;
+              guardDrove = true;
+              stats.guardDrove = (stats.guardDrove || 0) + 1;
             }
           }
         } catch { /* 申告が読めない場面では辿らない */ }

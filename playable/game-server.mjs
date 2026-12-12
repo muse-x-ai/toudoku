@@ -3,6 +3,7 @@
 //   seat 0 = human, seat 1 = CPU — BOTH seats pick a deck from DECK_LIST
 //   below ('c1' = C-1 コンプレッサー型, 'c2' = C-2 VIPパス型,
 //   'video' = 動画のレジドラゴVSTAR型（トレカキャンプエクストラch）,
+//   'reshiram' = レシラムドラゴ型（ツワブキ杯2026本戦 優勝・準優勝）,
 //   'training' = 訓練デッキ（コライドンex型）; defaults
 //   human 'c1', CPU 'c2'). Picking the same deck on both seats is a
 //   mirror match. Adding a deck later is a data addition to DECK_LIST
@@ -22,7 +23,7 @@
 import { createGame, legalOptions, applyOption, observe } from './engine.mjs';
 import { CARD_DEFS } from './cards.mjs';
 import { basePolicyAgent, becomingPolicyAgent } from './harness.mjs';
-import { DECK_C1, DECK_C2, DECK_TRAINING, DECK_VIDEO } from './decks.mjs';
+import { DECK_C1, DECK_C2, DECK_TRAINING, DECK_VIDEO, DECK_RESHIRAM } from './decks.mjs';
 
 export const HUMAN = 0;
 export const CPU = 1;
@@ -35,6 +36,7 @@ export const DECK_LIST = [
   { id: 'c1', deck: DECK_C1, label: 'C-1 コンプレッサー型', note: 'トラッシュに龍をためて、ワザを借りて戦う組み立て型' },
   { id: 'c2', deck: DECK_C2, label: 'C-2 VIPパス型', note: 'VIPパスでベンチを一気にそろえる速攻型' },
   { id: 'video', deck: DECK_VIDEO, label: '動画のレジドラゴVSTAR型', note: 'トレカキャンプエクストラchのビリュー使用リスト（メガトンブロアー型）' },
+  { id: 'reshiram', deck: DECK_RESHIRAM, label: 'レシラムドラゴ型', note: 'ツワブキ杯2026本戦の優勝・準優勝リスト。コライドンで殴り始める2軸型' },
   { id: 'training', deck: DECK_TRAINING, label: '訓練デッキ（コライドンex型）', note: 'ツワブキ杯TOP4の型。最初に鍛えた、コライドンex入りのデッキ' },
 ];
 export const DECKS = Object.fromEntries(DECK_LIST.map(d => [d.id, d]));

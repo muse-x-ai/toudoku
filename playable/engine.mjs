@@ -581,6 +581,20 @@ function lostZoneCandidates(state, seat) {
 // （ザオボー）: a Pokémon Tool F follows its own printed rule and goes to
 // its owner's trash instead — the card's own rule beats the effect's
 // destination. (No pool card is a Tool F yet; the branch is the ruling.)
+// フィールドブロアー (fx:effect.trashToolsOrStadiumChosen) candidates:
+// every Pokémon Tool in play (either player's) plus the Stadium.
+function toolsAndStadiumInPlay(state) {
+  const out = [];
+  for (const s of [0, 1]) {
+    const PP = state.players[s];
+    for (const pi of [PP.active, ...PP.bench].filter(x => x != null)) {
+      const pk = state.pokes[pi];
+      if (pk && pk.tool) out.push(pk.tool);
+    }
+  }
+  if (state.stadium) out.push(state.stadium);
+  return out;
+}
 function lostZoneDestFor(state, inst) {
   return defOf(state, inst).toolClass === 'F' ? 'trash' : 'lostZone';
 }
@@ -838,7 +852,10 @@ function mainOptions(state) {
     const needsBench = eff.some(st => st.dest === 'bench');
     const costStep = eff.find(st => st.fx === 'fx:effect.trashFromHandChosen');
     const canPayCost = !costStep || P.hand.length >= (costStep.count || 1);
-    if (sd.activated && P.stadiumUsedTurn !== state.turnCount && (!needsBench || benchSpace) && canPayCost) {
+    // ポケストップ with an empty deck would change nothing (差異#25 principle).
+    const millStep = eff.find(st => st.fx === 'fx:effect.millItemsToHand');
+    const canMill = !millStep || P.deck.length > 0;
+    if (sd.activated && P.stadiumUsedTurn !== state.turnCount && (!needsBench || benchSpace) && canPayCost && canMill) {
       out.push(opt('stadium', 'useStadium', 'スタジアム: ' + sd.name));
     }
   }
@@ -944,6 +961,15 @@ function abilityUsable(state, seat, pokeInst, ab) {
   if (ab.effect) {
     const att = ab.effect.find(st => st.fx === 'fx:effect.attachEnergyFromHandToSelf');
     if (att && !P.hand.some(c => matchFilter(state, c, att.filter))) return false;
+    // レシラム「ターボブレイズ」: with no matching Energy in hand, or no
+    // Pokémon of the target type in play, the Ability changes nothing.
+    const attT = ab.effect.find(st => st.fx === 'fx:effect.attachEnergyFromHandToType');
+    if (attT) {
+      if (!P.hand.some(c => matchFilter(state, c, attT.filter))) return false;
+      const targets = [P.active, ...P.bench].filter(x => x != null)
+        .filter(pi => pokeDef(state, state.pokes[pi]).type === attT.targetType);
+      if (!targets.length) return false;
+    }
   }
   for (const cond of ab.conditions || []) {
     if (cond === 'fx:condition.oncePerTurn' && pk.abilityUsedTurn[ab.name] === state.turnCount) return false;
@@ -989,6 +1015,13 @@ function trainerPlayable(state, seat, inst, d) {
   }
   if (d.id === 'n-plan' && !P.bench.some(pi => state.pokes[pi] && state.pokes[pi].energies.length)) return false; // nothing on the Bench to move
   if (d.id === 'zaobo' && lostZoneCandidates(state, seat).length === 0) return false; // 差異#33: no candidate in any of the 3 categories — the #24 principle (a trainer known to change nothing is unusable); ザオボー itself has no direct Q&A on this point
+  if (d.id === 'field-blower' && toolsAndStadiumInPlay(state).length === 0) return false; // 差異#24 principle: nothing to trash
+  if (d.id === 'thorton') {
+    // ネジキ: needs a Basic Pokémon in play to swap out (the trash side
+    // is covered by the declared `requires`).
+    const mine = [P.active, ...P.bench].filter(x => x != null);
+    if (!mine.some(pi => pokeDef(state, state.pokes[pi]).stage === 'basic')) return false;
+  }
   if (d.id === 'vs-seeker' && !P.trash.some(c => defOf(state, c).kind === 'supporter')) return false;
   if (d.id === 'counter-catcher' && state.players[1 - seat].bench.length === 0) return false;
   if (d.id === 'guzma' && state.players[1 - seat].bench.length === 0) return false; // Q&A[190]: no opponent bench Pokémon to switch in
@@ -1315,6 +1348,35 @@ function finishSelection(state, pd) {
       }
       return;
     }
+    case 'trashInPlay': {
+      // フィールドブロアー: chosen Tools / the Stadium go to their
+      // owners' trash (emitMove routes by card owner).
+      for (const c of pd.chosen) emitMove(state, c, 'trash', { category: 'trash' });
+      return;
+    }
+    case 'attachFromHandTyped': {
+      // レシラム「ターボブレイズ」: the chosen Energy goes to a chosen
+      // Pokémon of the declared type.
+      if (!pd.chosen.length) return;
+      const P2 = state.players[seat];
+      const targets = [P2.active, ...P2.bench].filter(x => x != null)
+        .filter(pi => pokeDef(state, state.pokes[pi]).type === pd.targetType);
+      if (!targets.length) return;
+      state.pending = { seat, kind: 'selectPoke', purpose: 'attachTarget', candidates: targets, min: 1, max: 1, chosen: [], attachCard: pd.chosen[0] };
+      return;
+    }
+    case 'thortonField': {
+      if (!pd.chosen.length) return;
+      const candidates = state.players[seat].trash.filter(c => isBasicPokemon(state, c));
+      if (!candidates.length) return;
+      state.pending = { seat, kind: 'selectCards', purpose: 'thortonTrash', zone: 'trash', candidates, min: 1, max: 1, chosen: [], fieldPoke: pd.chosen[0] };
+      return;
+    }
+    case 'thortonTrash': {
+      if (!pd.chosen.length || !state.pokes[pd.fieldPoke]) return;
+      swapBasicWithTrash(state, seat, pd.fieldPoke, pd.chosen[0]);
+      return;
+    }
     case 'akamatsuSearch': {
       if (pd.chosen.length === 0) { if (pd.shuffleAfter) shuffleDeck(state, seat); return; }
       state.pending = { seat, kind: 'akamatsuAssign', found: [...pd.chosen], shuffleAfter: pd.shuffleAfter };
@@ -1368,6 +1430,37 @@ function moveEnergySources(state, seat, spec) {
     if (spec.to === 'active') return P.active != null && P.active !== pi;
     return [P.active, ...P.bench].some(x => x != null && x !== pi);
   });
+}
+
+// ネジキ (fx:effect.swapBasicWithTrash): the Basic Pokémon in play and
+// the Basic Pokémon in the trash trade places. Everything attached to /
+// on the in-play Pokémon — Energies, Tool, damage counters, special
+// conditions, effect records, entry stamps — is inherited by the one
+// coming in; the one going out is trashed. The incoming Pokémon was not
+// played from the hand, so on-play triggered Abilities do not fire.
+// A Double Dragon Energy inherited by a non-Dragon Pokémon is trashed
+// by its own printed rule. If the inherited damage reaches the new
+// Pokémon's HP, the KO is processed by the usual check after the step.
+function swapBasicWithTrash(state, seat, fieldInst, trashInst) {
+  const P = state.players[seat];
+  const pk = state.pokes[fieldInst];
+  const spot = P.active === fieldInst ? 'active' : 'bench';
+  P.trash.splice(P.trash.indexOf(trashInst), 1);
+  for (const c of pk.stack) P.trash.push(c);
+  pk.stack = [trashInst];
+  pk.inst = trashInst;
+  delete state.pokes[fieldInst];
+  state.pokes[trashInst] = pk;
+  if (spot === 'active') P.active = trashInst;
+  else P.bench[P.bench.indexOf(fieldInst)] = trashInst;
+  emit(state, 'pokemon.swapWithTrash', { seat, out: fieldInst, into: trashInst, spot });
+  const nd = pokeDef(state, pk);
+  for (const e of [...pk.energies]) {
+    const ed = defOf(state, e);
+    if (ed.attachRestriction && !ed.attachRestriction.types.includes(nd.type)) {
+      emitMove(state, e, 'trash', { category: 'trash' });
+    }
+  }
 }
 
 function swapActiveWithBench(state, seat, benchPoke) {
@@ -1694,8 +1787,20 @@ function execStep(state, frame, step) {
     case 'fx:effect.trashOwnEnergyChosen': {
       const pk = state.pokes[frame.ctx.poke];
       if (!pk || !pk.energies.length) return;
-      const n = Math.min(step.count || 1, pk.energies.length);
-      state.pending = { seat, kind: 'selectAttachedEnergy', purpose: 'trashChosen', poke: frame.ctx.poke, candidates: [...pk.energies], min: n, max: n, chosen: [] };
+      // filterEnergyType (レシラム「ぐれんのつばさ」: a Fire Energy):
+      // a Special Energy providing every type while attached to a
+      // matching Pokémon (Double Dragon Energy) counts as that type.
+      const bearerType = pokeDef(state, pk).type;
+      const candidates = pk.energies.filter(e => {
+        if (!step.filterEnergyType) return true;
+        const ed = defOf(state, e);
+        if (ed.energyType === step.filterEnergyType) return true;
+        return ed.kind === 'specialEnergy' && ed.provides && ed.provides.types === 'any'
+          && bearerType === ed.provides.requiresType;
+      });
+      if (!candidates.length) return;
+      const n = Math.min(step.count || 1, candidates.length);
+      state.pending = { seat, kind: 'selectAttachedEnergy', purpose: 'trashChosen', poke: frame.ctx.poke, candidates, min: n, max: n, chosen: [] };
       return;
     }
     case 'fx:effect.setSelfAttackLock':
@@ -1862,6 +1967,36 @@ function execStep(state, frame, step) {
     case 'fx:effect.prizePeekSwapBasic': {
       if (!P.prizes.some(c => isBasicPokemon(state, c))) { shufflePrizes(state, seat); return; }
       state.pending = { seat, kind: 'heavyBallPrize', trainerCard: frame.ctx.trainerCard };
+      return;
+    }
+    case 'fx:effect.trashToolsOrStadiumChosen': {
+      const candidates = toolsAndStadiumInPlay(state);
+      if (!candidates.length) return;
+      state.pending = { seat, kind: 'selectCards', purpose: 'trashInPlay', candidates, min: 0, max: Math.min(step.max || 2, candidates.length), chosen: [] };
+      return;
+    }
+    case 'fx:effect.millItemsToHand': {
+      // ポケストップ: mill the top cards; Items among them go to the
+      // hand, everything else stays in the trash.
+      const n = Math.min(step.count || 3, P.deck.length);
+      const milled = [];
+      for (let i = 0; i < n; i++) { const c = P.deck[0]; milled.push(c); emitMove(state, c, 'trash', { category: 'trash' }); }
+      for (const c of milled) {
+        if (defOf(state, c).kind === 'item') emitMove(state, c, 'hand', { category: 'search' });
+      }
+      return;
+    }
+    case 'fx:effect.attachEnergyFromHandToType': {
+      const candidates = P.hand.filter(c => matchFilter(state, c, step.filter));
+      if (!candidates.length) return;
+      state.pending = { seat, kind: 'selectCards', purpose: 'attachFromHandTyped', zone: 'hand', candidates, min: 1, max: 1, chosen: [], targetType: step.targetType };
+      return;
+    }
+    case 'fx:effect.swapBasicWithTrash': {
+      const mine = [P.active, ...P.bench].filter(x => x != null)
+        .filter(pi => pokeDef(state, state.pokes[pi]).stage === 'basic');
+      if (!mine.length) return;
+      state.pending = { seat, kind: 'selectPoke', purpose: 'thortonField', candidates: mine, min: 1, max: 1, chosen: [] };
       return;
     }
     case 'fx:effect.attackDamage': {

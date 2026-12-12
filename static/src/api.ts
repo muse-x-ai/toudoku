@@ -79,6 +79,12 @@ const CARD_IMAGE_DEFS = [
   "ultra-ball",
   "vs-seeker",
   "wobbuffet",
+  "reshiram",
+  "fezandipiti-ex",
+  "thorton",
+  "field-blower",
+  "night-stretcher",
+  "poke-stop",
 ];
 
 function buildMeta() {
